@@ -1,0 +1,56 @@
+# netlify.toml
+# ─────────────────────────────────────────────────────────────
+# Deploy config for POS + KDS system on Netlify.
+
+[build]
+  functions = "netlify/functions"
+  publish   = "."
+
+# ── Scheduled Functions ───────────────────────────────────────
+# nightly-summary fires at 16:00 UTC = 23:00 WIB every day.
+# Adjust if your timezone offset changes (e.g. during DST).
+[functions."nightly-summary"]
+  schedule = "0 16 * * *"
+
+# ── Required Environment Variables ────────────────────────────
+# Set all of these in Netlify Dashboard → Site Settings → Environment Variables
+#
+# Platform APIs (from each platform's merchant/developer portal):
+#   GRAB_CLIENT_ID
+#   GRAB_CLIENT_SECRET
+#   GRAB_WEBHOOK_SECRET       ← NEW: from GrabMerchant webhook settings
+#   GOFOOD_CLIENT_ID
+#   GOFOOD_CLIENT_SECRET
+#   SHOPEE_PARTNER_ID
+#   SHOPEE_PARTNER_KEY
+#
+# Supabase:
+#   SUPABASE_URL              ← your project URL
+#   SUPABASE_SERVICE_KEY      ← service_role key (not anon key)
+#
+# Email (Resend.com — free tier):
+#   RESEND_API_KEY            ← from resend.com dashboard
+#   RESEND_FROM_EMAIL         ← verified sender address
+#
+# Development only (REMOVE before going live):
+#   WEBHOOK_SKIP_VERIFY = "true"   ← skips webhook signature verification
+
+# ── Security Headers ──────────────────────────────────────────
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Frame-Options        = "DENY"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy        = "strict-origin-when-cross-origin"
+
+# ── Function Timeouts ─────────────────────────────────────────
+# Webhook receiver must respond within 5s (platform retry threshold).
+# Nightly summary can take longer for DB queries + email sending.
+[functions."webhook-receiver"]
+  timeout = 10
+
+[functions."nightly-summary"]
+  timeout = 30
+
+[functions."platform-bridge"]
+  timeout = 15

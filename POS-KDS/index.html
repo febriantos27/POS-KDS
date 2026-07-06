@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Kitchen Display System</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="supabase.min.js"></script>
+    <style>
+        body { background:#f0f2f5; padding:16px; font-family:sans-serif; padding-bottom:90px; }
+
+        /* ORDER CARD */
+        .order-card {
+            background:white; border-left:8px solid #00B14F;
+            border-radius:8px; padding:14px; margin-bottom:14px;
+            box-shadow:0 2px 6px rgba(0,0,0,.1); position:relative;
+        }
+        .order-card.source-GOFOOD { border-left-color:#00B14F; }
+        .order-card.source-GRAB   { border-left-color:#00AED6; }
+        .order-card.source-SHOPEE { border-left-color:#EE4D2D; }
+        .order-card.source-WALKIN { border-left-color:#6c757d; }
+
+        /* STATUS */
+        .status-badge { font-size:.78rem; padding:4px 10px; border-radius:20px; font-weight:bold; text-transform:uppercase; }
+        .status-PENDING   { background:#fff3cd; color:#856404; }
+        .status-PREPARING { background:#cce5ff; color:#004085; }
+        .status-READY     { background:#d4edda; color:#155724; }
+
+        /* PREP TIME PROGRESS BAR (Tier 1) */
+        .prep-bar-wrap {
+            background:#f0f0f0; border-radius:4px; height:8px; margin:10px 0 6px;
+            overflow:hidden; position:relative;
+        }
+        .prep-bar {
+            height:100%; border-radius:4px;
+            transition:width .5s ease, background .5s ease;
+        }
+        .prep-bar.ok      { background:#28a745; }
+        .prep-bar.warning { background:#ffc107; }
+        .prep-bar.late    { background:#dc3545; animation:pulse .8s infinite; }
+        .prep-eta { font-size:.75rem; color:#666; }
+
+        /* STATION BADGES (Tier 2) */
+        .station-badge {
+            display:inline-block; font-size:.68rem; padding:2px 7px;
+            border-radius:10px; font-weight:600; margin-right:3px; margin-bottom:2px;
+        }
+        .station-Hot    { background:#ffd6c4; color:#7a2800; }
+        .station-Cold   { background:#d0efff; color:#004c82; }
+        .station-Drinks { background:#d6f0e0; color:#0a5c36; }
+        .station-Grill  { background:#ffe0b2; color:#663c00; }
+        .station-Fryer  { background:#fffde0; color:#665200; }
+        .station-Salad  { background:#e8f5e9; color:#1b5e20; }
+        .station-General{ background:#e8e8e8; color:#444; }
+
+        /* REPEAT CUSTOMER (Tier 2) */
+        .repeat-badge {
+            display:inline-block; background:#fff3cd; color:#856404;
+            font-size:.7rem; padding:2px 8px; border-radius:10px;
+            font-weight:600; margin-left:6px;
+        }
+
+        /* CUSTOMER NOTE */
+        .customer-note {
+            background:#fff3cd; border:1px solid #ffeeba; color:#856404;
+            padding:7px 10px; border-radius:5px; margin-top:8px; font-size:.88rem;
+        }
+
+        /* TIMERS */
+        .stopwatch-display {
+            font-family:'Courier New',monospace; font-size:1.3rem; font-weight:bold; color:#333;
+        }
+        .stopwatch-display.late { color:#dc3545; animation:pulse 1s infinite; }
+        @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.45} }
+
+        /* STATION FILTER BAR */
+        .station-filter-btn { border-radius:20px; font-size:.8rem; }
+        .station-filter-btn.active { font-weight:bold; }
+
+        /* FAB */
+        .fab {
+            position:fixed; bottom:20px; right:20px; width:56px; height:56px;
+            border-radius:50%; display:flex; align-items:center; justify-content:center;
+            font-size:22px; color:white; box-shadow:0 4px 10px rgba(0,0,0,.25); z-index:999;
+        }
+    </style>
+</head>
+<body>
+
+<!-- ═══════════════════════════════ KITCHEN VIEW ════════════════════════════ -->
+<div id="view-kitchen">
+    <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+        <h4 class="mb-0">🍽️ Kitchen Display</h4>
+        <div class="d-flex align-items-center gap-2 flex-wrap">
+            <!-- Station Filter (Tier 2) -->
+            <div id="station-filter" class="d-flex gap-1 flex-wrap"></div>
+            <span class="badge bg-success" id="connection-status">Online</span>
+        </div>
+    </div>
+
+    <div id="orders-container">
+        <div class="text-center text-muted py-5">Loading orders...</div>
+    </div>
+</div>
+
+<!-- ═══════════════════════════════ SEARCH VIEW ═════════════════════════════ -->
+<div id="view-search" style="display:none;">
+    <div class="d-flex justify-content-between align-items-center mb-3">
+        <h4>🔍 Order History</h4>
+        <button class="btn btn-outline-secondary btn-sm" onclick="switchView('kitchen')">← Kitchen</button>
+    </div>
+    <div class="card p-3 mb-3 shadow-sm">
+        <div class="row g-2">
+            <div class="col-md-8">
+                <input type="text" id="search-input" class="form-control"
+                       placeholder="Search Order ID, item name, customer..." onkeypress="handleEnter(event)">
+            </div>
+            <div class="col-md-4">
+                <div class="input-group">
+                    <input type="date" id="date-input" class="form-control">
+                    <button class="btn btn-primary" onclick="performSearch()">Search</button>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div id="search-results">
+        <div class="text-center text-muted">Enter a keyword or date above.</div>
+    </div>
+</div>
+
+<button class="fab" id="fab-main" style="background:#28a745;" onclick="switchView('search')" title="Search History">🔍</button>
+<button class="fab" id="fab-back" style="background:#0d6efd; display:none;" onclick="switchView('kitchen')">🍳</button>
+
+<script>
+// ─── CONFIG ──────────────────────────────────────────────────────────────────
+const SUPABASE_URL = 'https://zjjpliikccxyvdlvsueu.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_lxgWfwHvgPlnGd4s5zZd1A_T8GvSzh8';
+const BRIDGE_URL   = '/.netlify/functions/platform-bridge';
+const LATE_MINUTES = 15; // card goes red after this many minutes cooking
+
+// ─── INIT ─────────────────────────────────────────────────────────────────────
+let client          = null;
+let activeStation   = 'ALL';
+let ordersCache     = [];
+
+try {
+    if (typeof supabase !== 'undefined' && supabase.createClient) {
+        client = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+    } else if (typeof createClient !== 'undefined') {
+        client = createClient(SUPABASE_URL, SUPABASE_KEY);
+    } else {
+        throw new Error('supabase.min.js not loaded.');
+    }
+} catch (e) {
+    alert('KDS Init Error: ' + e.message);
+}
+
+const container   = document.getElementById('orders-container');
+const statusBadge = document.getElementById('connection-status');
+
+// ─── PLATFORM BRIDGE CALL ────────────────────────────────────────────────────
+async function callBridge(action, platform, params) {
+    try {
+        const resp = await fetch(BRIDGE_URL, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action, platform, ...params })
+        });
+        return await resp.json();
+    } catch (e) {
+        console.warn('[KDS Bridge]', e.message);
+        return { success: false, fallbackToLocal: true };
+    }
+}
+
+// ─── STATION FILTER BAR ───────────────────────────────────────────────────────
+function buildStationFilter(orders) {
+    const stations = new Set(['ALL']);
+    orders.forEach(o => {
+        let items = [];
+        try { items = typeof o.items === 'string' ? JSON.parse(o.items) : (o.items || []); } catch {}
+        items.forEach(i => { if (i.station) stations.add(i.station); });
+    });
+
+    const bar = document.getElementById('station-filter');
+    bar.innerHTML = [...stations].map(s => `
+        <button class="btn btn-sm btn-outline-secondary station-filter-btn ${s===activeStation?'active':''}"
+                onclick="setStation('${s}')">${s}</button>
+    `).join('');
+}
+
+function setStation(station) {
+    activeStation = station;
+    renderOrders(ordersCache);
+}
+
+// ─── FETCH & RENDER ORDERS ────────────────────────────────────────────────────
+async function fetchOrders() {
+    if (!client) return;
+    const { data, error } = await client
+        .from('orders').select('*')
+        .in('status', ['PENDING', 'PREPARING'])
+        .order('created_at', { ascending: true });
+
+    if (error) {
+        container.innerHTML = `<div class="alert alert-danger">Error: ${error.message}</div>`;
+        statusBadge.innerText = 'Error'; statusBadge.className = 'badge bg-danger';
+        return;
+    }
+    statusBadge.innerText = 'Online'; statusBadge.className = 'badge bg-success';
+    ordersCache = data || [];
+    buildStationFilter(ordersCache);
+    renderOrders(ordersCache);
+}
+
+async function renderOrders(orders) {
+    // Filter by station if one is selected
+    const filtered = activeStation === 'ALL' ? orders : orders.filter(o => {
+        let items = [];
+        try { items = typeof o.items === 'string' ? JSON.parse(o.items) : (o.items || []); } catch {}
+        return items.some(i => i.station === activeStation);
+    });
+
+    if (!filtered.length) {
+        container.innerHTML = '<div class="text-center text-muted mt-5 py-5">No active orders.</div>';
+        return;
+    }
+
+    container.innerHTML = '';
+    for (const order of filtered) {
+        const card = await buildOrderCard(order);
+        container.appendChild(card);
+    }
+}
+
+async function buildOrderCard(order) {
+    let items = [];
+    try { items = typeof order.items === 'string' ? JSON.parse(order.items) : (order.items || []); }
+    catch { items = []; }
+
+    // ── Repeat customer detection (Tier 2) ──────────────────────────────────
+    let repeatCount = 0;
+    if (order.customer_phone && client) {
+        const { count } = await client.from('orders')
+            .select('id', { count: 'exact', head: true })
+            .eq('customer_phone', order.customer_phone)
+            .neq('id', order.id);
+        repeatCount = count || 0;
+    }
+
+    // ── Timer source ─────────────────────────────────────────────────────────
+    let timerStart = order.created_at;
+    let timerLabel = 'WAIT TIME';
+    if (order.status === 'PREPARING' && order.started_cooking_at) {
+        timerStart = order.started_cooking_at;
+        timerLabel = 'COOK TIME';
+    }
+
+    // ── Prep-time progress bar (Tier 1) ──────────────────────────────────────
+    const estMins   = order.estimated_prep_minutes || 15;
+    const cookStart = order.started_cooking_at
+        ? new Date(order.started_cooking_at) : new Date(order.created_at);
+    const elapsedMs = Date.now() - cookStart;
+    const elapsedMin = elapsedMs / 60000;
+    const progressPct = Math.min(100, Math.round((elapsedMin / estMins) * 100));
+    const barClass  = progressPct < 70 ? 'ok' : progressPct < 90 ? 'warning' : 'late';
+    const remaining = Math.max(0, Math.ceil(estMins - elapsedMin));
+
+    // ── Platform source colors ────────────────────────────────────────────────
+    const sourceColorMap = { GOFOOD:'bg-success', GRAB:'bg-primary', SHOPEE:'bg-danger', WALKIN:'bg-secondary' };
+    const sourceBadgeColor = sourceColorMap[order.source] || 'bg-secondary';
+
+    const card = document.createElement('div');
+    card.className = `order-card source-${order.source || 'WALKIN'}`;
+    card.id = `card-${order.id}`;
+
+    card.innerHTML = `
+        <!-- HEADER ROW -->
+        <div class="d-flex justify-content-between align-items-start mb-1">
+            <div>
+                <h5 class="mb-0 fw-bold">#${order.id}
+                    ${repeatCount > 0
+                        ? `<span class="repeat-badge">🔄 ${repeatCount > 1 ? repeatCount+'× returning' : 'returning'}</span>`
+                        : ''}
+                </h5>
+                <span class="badge ${sourceBadgeColor}">${order.source || 'UNKNOWN'}</span>
+                <span class="status-badge status-${order.status}">${order.status}</span>
+                ${order.customer_name ? `<small class="text-muted ms-2">${order.customer_name}</small>` : ''}
+            </div>
+            <div class="text-end">
+                <div style="font-size:.7rem;text-transform:uppercase;color:#666;font-weight:bold;">${timerLabel}</div>
+                <div class="stopwatch-display" id="timer-${order.id}" data-time="${timerStart}">00:00</div>
+            </div>
+        </div>
+
+        <!-- PREP PROGRESS BAR (Tier 1) -->
+        ${order.status === 'PREPARING' ? `
+        <div>
+            <div class="prep-bar-wrap">
+                <div class="prep-bar ${barClass}" id="prep-bar-${order.id}" style="width:${progressPct}%"></div>
+            </div>
+            <div class="prep-eta" id="prep-eta-${order.id}">
+                ${progressPct < 100
+                    ? `~${remaining} min remaining of ${estMins} min est.`
+                    : `⚠️ Over estimated time (${estMins} min)`}
+            </div>
+        </div>` : ''}
+
+        <!-- ITEMS WITH STATION BADGES (Tier 2) -->
+        <div class="mb-2 mt-2">
+            ${items.map(item => {
+                const stClass = item.station ? `station-${item.station.replace(/\s/g,'_')}` : 'station-General';
+                const noteHtml = item.note ? `<div class="text-danger fst-italic small ms-3">↳ ${item.note}</div>` : '';
+                return `
+                    <div class="d-flex justify-content-between mb-1 align-items-start">
+                        <div>
+                            ${item.station ? `<span class="station-badge ${stClass}">${item.station}</span>` : ''}
+                            <strong>${item.quantity}×</strong> ${item.name}
+                            ${noteHtml}
+                        </div>
+                        <span class="text-muted small">Rp ${((item.price||0)*item.quantity).toLocaleString()}</span>
+                    </div>`;
+            }).join('')}
+        </div>
+
+        <!-- CUSTOMER NOTE -->
+        ${order.notes ? `<div class="customer-note">📝 <strong>Note:</strong> ${order.notes}</div>` : ''}
+
+        <!-- TOTAL -->
+        <div class="d-flex justify-content-between fw-bold mt-2 pt-2 border-top">
+            <span>Total</span>
+            <span>Rp ${(order.total_amount||0).toLocaleString()}</span>
+        </div>
+
+        <!-- ACTION BUTTONS -->
+        <div class="d-flex gap-2 mt-3">
+            ${order.status === 'PENDING' ? `
+                <button class="btn btn-sm btn-primary flex-grow-1"
+                        onclick="updateStatus('${order.id}', 'PREPARING', '${order.source}', '${order.platform_order_id || order.id}')">
+                    ▶ Start Cooking
+                </button>` : ''}
+            ${order.status === 'PREPARING' ? `
+                <button class="btn btn-sm btn-success flex-grow-1"
+                        onclick="markReady('${order.id}', '${order.source}', '${order.platform_order_id || order.id}', '${order.service_type || 'delivery'}')">
+                    ✅ Mark Ready
+                </button>` : ''}
+            <button class="btn btn-sm btn-outline-secondary"
+                    onclick="updateStatus('${order.id}', 'DONE', '${order.source}', '')">
+                ✓ Done
+            </button>
+        </div>
+    `;
+    return card;
+}
+
+// ─── STATUS UPDATES ───────────────────────────────────────────────────────────
+window.updateStatus = async function(id, status, source, platformOrderId) {
+    if (!client) return;
+    const updateData = { status };
+    if (status === 'PREPARING') updateData.started_cooking_at = new Date().toISOString();
+    if (status === 'DONE')      updateData.completed_at       = new Date().toISOString();
+    await client.from('orders').update(updateData).eq('id', id);
+    // No platform API call needed for PREPARING/DONE — only READY triggers platform notification
+};
+
+// Mark Ready: notifies platform so they dispatch / update customer app
+window.markReady = async function(id, source, platformOrderId, orderType) {
+    if (!client) return;
+
+    // 1. Notify platform FIRST (customer is waiting for this status)
+    // orderType needed by GoFood: 'delivery' (default) or 'pickup'
+    if (['GRAB', 'GOFOOD', 'SHOPEE'].includes(source)) {
+        const result = await callBridge('mark_ready', source, {
+            platformOrderId,
+            orderType: orderType || 'delivery'
+        });
+        if (!result.success && !result.fallbackToLocal) {
+            if (!confirm('Platform notification failed. Mark ready locally anyway?')) return;
+        }
+    }
+
+    // 2. Update Supabase
+    await client.from('orders').update({
+        status:       'READY',
+        completed_at: new Date().toISOString()
+    }).eq('id', id);
+};
+
+// ─── TIMER TICK (every second: stopwatch + prep bar update) ──────────────────
+setInterval(() => {
+    // Stopwatch displays
+    document.querySelectorAll('.stopwatch-display').forEach(el => {
+        const start = new Date(el.dataset.time);
+        const diff  = Math.floor((Date.now() - start) / 1000);
+        const m     = Math.floor(diff / 60).toString().padStart(2, '0');
+        const s     = (diff % 60).toString().padStart(2, '0');
+        el.innerText = `${m}:${s}`;
+        el.className = diff > LATE_MINUTES * 60 ? 'stopwatch-display late' : 'stopwatch-display';
+    });
+
+    // Prep bar updates (only for PREPARING orders)
+    document.querySelectorAll('[id^="prep-bar-"]').forEach(bar => {
+        const orderId = bar.id.replace('prep-bar-', '');
+        const order   = ordersCache.find(o => o.id === orderId);
+        if (!order || !order.started_cooking_at) return;
+
+        const estMins    = order.estimated_prep_minutes || 15;
+        const elapsedMin = (Date.now() - new Date(order.started_cooking_at)) / 60000;
+        const pct        = Math.min(100, Math.round((elapsedMin / estMins) * 100));
+        const remaining  = Math.max(0, Math.ceil(estMins - elapsedMin));
+
+        bar.style.width = pct + '%';
+        bar.className   = 'prep-bar ' + (pct < 70 ? 'ok' : pct < 90 ? 'warning' : 'late');
+
+        const etaEl = document.getElementById(`prep-eta-${orderId}`);
+        if (etaEl) {
+            etaEl.innerText = pct < 100
+                ? `~${remaining} min remaining of ${estMins} min est.`
+                : `⚠️ Over estimated time (${estMins} min)`;
+        }
+    });
+}, 1000);
+
+// ─── REALTIME SUBSCRIPTION ────────────────────────────────────────────────────
+if (client) {
+    client.channel('kds:orders')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, payload => {
+            if (payload.eventType === 'INSERT') {
+                // Play sound for new orders
+                new Audio('https://assets.mixkit.co/active_storage/sfx/2869/2869-preview.mp3')
+                    .play().catch(() => {});
+            }
+            fetchOrders();
+        })
+        .subscribe(status => {
+            if (status === 'SUBSCRIBED') {
+                statusBadge.innerText   = '● Live';
+                statusBadge.className   = 'badge bg-success';
+            }
+        });
+
+    fetchOrders();
+}
+
+// ─── SEARCH / HISTORY ────────────────────────────────────────────────────────
+function switchView(view) {
+    const kitchen = document.getElementById('view-kitchen');
+    const search  = document.getElementById('view-search');
+    const fabMain = document.getElementById('fab-main');
+    const fabBack = document.getElementById('fab-back');
+
+    if (view === 'search') {
+        kitchen.style.display = 'none'; search.style.display  = 'block';
+        fabMain.style.display = 'none'; fabBack.style.display = 'flex';
+        document.getElementById('search-input').focus();
+    } else {
+        kitchen.style.display = 'block'; search.style.display  = 'none';
+        fabMain.style.display = 'flex';  fabBack.style.display = 'none';
+        fetchOrders();
+    }
+}
+
+function handleEnter(e) { if (e.key === 'Enter') performSearch(); }
+
+async function performSearch() {
+    if (!client) return;
+    const query    = document.getElementById('search-input').value.trim();
+    const dateVal  = document.getElementById('date-input').value;
+    const resultsDiv = document.getElementById('search-results');
+
+    if (!query && !dateVal) {
+        resultsDiv.innerHTML = '<div class="text-center text-muted">Enter keywords or select a date.</div>';
+        return;
+    }
+
+    resultsDiv.innerHTML = '<div class="text-center">Searching...</div>';
+
+    const { data, error } = await client.rpc('search_orders', {
+        search_query: query,
+        search_date:  dateVal || null
+    });
+
+    if (error) {
+        resultsDiv.innerHTML = `<div class="alert alert-danger">Search Error: ${error.message}</div>`;
+        return;
+    }
+    if (!data?.length) {
+        resultsDiv.innerHTML = '<div class="text-center text-muted">No orders found.</div>';
+        return;
+    }
+
+    resultsDiv.innerHTML = '';
+    data.forEach(order => {
+        let items = [];
+        try { items = typeof order.items === 'string' ? JSON.parse(order.items) : (order.items || []); }
+        catch { items = []; }
+
+        const colors = { GOFOOD:'bg-success', GRAB:'bg-primary', SHOPEE:'bg-danger', WALKIN:'bg-secondary' };
+        const div    = document.createElement('div');
+        div.className = `order-card source-${order.source || 'WALKIN'}`;
+        div.innerHTML = `
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <div>
+                    <h5 class="mb-0 fw-bold">#${order.id}</h5>
+                    <span class="badge ${colors[order.source]||'bg-secondary'}">${order.source}</span>
+                    <span class="badge bg-secondary">${order.status}</span>
+                </div>
+                <small class="text-muted">${new Date(order.created_at).toLocaleString('id-ID')}</small>
+            </div>
+            <div class="mb-2">
+                ${items.map(i => `<div class="small">${i.quantity}× ${i.name}</div>`).join('')}
+            </div>
+            <div class="d-flex justify-content-between fw-bold border-top pt-2">
+                <span>Total</span>
+                <span>Rp ${(order.total_amount||0).toLocaleString()}</span>
+            </div>`;
+        resultsDiv.appendChild(div);
+    });
+}
+</script>
+</body>
+</html>

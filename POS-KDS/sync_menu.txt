@@ -1,0 +1,124 @@
+import requests
+import time
+# <--- THIS IS THE MISSING LINE ---
+from supabase import create_client
+
+# ==========================================
+# CONFIGURATION
+# ==========================================
+SUPABASE_URL = 'https://zjjpliikccxyvdlvsueu.supabase.co' 
+SUPABASE_KEY = 'sb_publishable_lxgWfwHvgPlnGd4s5zZd1A_T8GvSzh8' 
+
+# Use snake_case 'create_client' as per standard Python library
+supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
+
+# ==========================================
+# MOCK API FUNCTIONS (Simulating Platform APIs)
+# ==========================================
+
+def mock_update_grab(platform_id, new_price):
+    # Simulating Grab: Success usually, but check for modifiers
+    print(f"   [Grab API] Updating item {platform_id} to Rp {new_price}...")
+    time.sleep(0.5) # Simulate network latency
+    return {"status": 200, "message": "Success"}
+
+def mock_update_gofood(platform_id, new_price):
+    # Simulating GoFood: Success, but warn about cache
+    print(f"   [GoFood API] Updating item {platform_id} to Rp {new_price}...")
+    time.sleep(0.5)
+    return {"status": 200, "message": "Success (App cache may lag 10 mins)"}
+
+def mock_update_shopee(platform_id, new_price):
+    # Simulating Shopee: 50% chance of Campaign Lock for testing
+    print(f"   [Shopee API] Updating item {platform_id} to Rp {new_price}...")
+    time.sleep(0.5)
+    
+    # Randomly simulate a campaign lock (for demo purposes)
+    import random
+    if random.choice([True, False]): 
+        return {"status": 409, "message": "ITEM_LOCKED_BY_CAMPAIGN"}
+    else:
+        return {"status": 200, "message": "Success"}
+
+# ==========================================
+# CORE SYNC LOGIC
+# ==========================================
+
+def sync_menu_item(menu_id):
+    print(f"\n🔄 Starting Sync for Menu ID: {menu_id}")
+    print("-" * 40)
+
+    # 1. Fetch Master Menu Data
+    menu_data = supabase.table('master_menu').select('*').eq('id', menu_id).single().execute()
+    
+    if not menu_data.data:
+        print(f"❌ Error: Menu ID {menu_id} not found in Master Menu.")
+        return
+
+    item = menu_data.data
+    new_price = item['base_price']
+    print(f"📦 Found Item: {item['name']}")
+    print(f"💰 New Price: Rp {new_price}")
+
+    # 2. Fetch Mappings
+    mappings = supabase.table('menu_mappings').select('*').eq('menu_id', menu_id).execute()
+    
+    if not mappings.data:
+        print("⚠️  No platform mappings found. Nothing to sync.")
+        return
+
+    # 3. Iterate and Sync
+    sync_results = []
+
+    for mapping in mappings.data:
+        platform = mapping['platform']
+        platform_id = mapping['platform_item_id']
+        
+        print(f"\n--- Syncing to {platform} ---")
+        
+        result = None
+        
+        if platform == 'GRAB':
+            result = mock_update_grab(platform_id, new_price)
+            
+        elif platform == 'GOFOOD':
+            result = mock_update_gofood(platform_id, new_price)
+            
+        elif platform == 'SHOPEE':
+            result = mock_update_shopee(platform_id, new_price)
+            
+        else:
+            print(f"❌ Unknown platform: {platform}")
+            continue
+
+        # 4. Handle Response
+        if result['status'] == 200:
+            print(f"✅ {platform}: {result['message']}")
+            sync_results.append((platform, 'SUCCESS'))
+        else:
+            print(f"⚠️  {platform}: FAILED - {result['message']}")
+            sync_results.append((platform, 'FAILED', result['message']))
+
+    # 5. Final Report
+    print("\n" + "=" * 40)
+    print("📊 SYNC SUMMARY")
+    for res in sync_results:
+        status = res[1]
+        platform = res[0]
+        msg = res[2] if len(res) > 2 else ""
+        
+        emoji = "✅" if status == "SUCCESS" else "⚠️ "
+        print(f"{emoji} {platform}: {status} {msg}")
+    print("=" * 40)
+
+# ==========================================
+# MAIN EXECUTION
+# ==========================================
+if __name__ == "__main__":
+    # Simulate: We changed the price of MENU_001 in the DB to 27000 (Run SQL update to test this)
+    # UPDATE master_menu SET base_price = 27000 WHERE id = 'MENU_001';
+    
+    target_menu = input("Enter Menu ID to sync (default MENU_001): ").strip()
+    if not target_menu: target_menu = "MENU_001"
+    
+    sync_menu_item(target_menu)

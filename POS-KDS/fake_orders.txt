@@ -1,0 +1,131 @@
+import time
+import random
+from supabase import create_client
+
+# ==========================================
+# CONFIGURATION
+# ==========================================
+SUPABASE_URL = 'https://zjjpliikccxyvdlvsueu.supabase.co' 
+SUPABASE_KEY = 'sb_publishable_lxgWfwHvgPlnGd4s5zZd1A_T8GvSzh8' 
+
+client = create_client(SUPABASE_URL, SUPABASE_KEY)
+
+# ==========================================
+# HELPER FUNCTIONS
+# ==========================================
+
+def get_random_menu_items(count=2):
+    """Fetches random items from Master Menu to simulate an order."""
+    # Fetch all active items
+    response = client.table('master_menu').select('*').eq('stock_status', 'ACTIVE').execute()
+    items = response.data
+    
+    if not items:
+        print("❌ Error: No items in Master Menu. Please add some first.")
+        return []
+
+    # Pick random items
+    selected = random.sample(items, min(count, len(items)))
+    
+    # Format for the 'items' column (JSON)
+    formatted_items = []
+    total = 0
+    for item in selected:
+        qty = random.randint(1, 3)
+        total += item['base_price'] * qty
+        formatted_items.append({
+            "name": item['name'],
+            "price": item['base_price'],
+            "quantity": qty
+        })
+    return formatted_items, total
+
+def create_order(source, items, total):
+    """Inserts order into DB, triggering Realtime updates in POS & KDS."""
+    order_id = f"{source}-{random.randint(1000, 9999)}"
+    
+    print(f"\n⏳ Creating Order {order_id}...")
+    print(f"   Source: {source}")
+    print(f"   Items: {len(items)} items")
+    print(f"   Total: Rp {total:,}")
+    
+    # STATUS LOGIC:
+    # Walk-in starts as PREPARING (Inventory deducted immediately in POS logic)
+    # Platform starts as PENDING (Requires Acceptance)
+    status = 'PREPARING' if source == 'WALKIN' else 'PENDING'
+
+    data = {
+        "id": order_id,
+        "source": source,
+        "items": items, # Supabase handles JSON serialization automatically
+        "total_amount": total,
+        "notes": f"Simulated order generated at {time.strftime('%H:%M:%S')}",
+        "status": status
+    }
+
+    try:
+        client.table('orders').insert(data).execute()
+        print(f"✅ SUCCESS! Order sent to System.")
+        print(f"   💡 Check your POS and KDS screens now!")
+        return order_id
+    except Exception as e:
+        print(f"❌ FAILED: {e}")
+
+# ==========================================
+# SIMULATION MODES
+# ==========================================
+
+def simulate_walkin():
+    print("\n" + "="*40)
+    print("📱 MODE: WALK-IN CUSTOMER")
+    print("="*40)
+    items, total = get_random_menu_items()
+    if items:
+        create_order('WALKIN', items, total)
+        print("   -> POS: Should show this in Sales History.")
+        print("   -> KDS: Should show this card immediately.")
+        print("   -> INVENTORY: Stock should have been deducted already.")
+
+def simulate_platform(platform_name):
+    print("\n" + "="*40)
+    print(f"🚗 MODE: {platform_name} PLATFORM")
+    print("="*40)
+    items, total = get_random_menu_items()
+    if items:
+        order_id = create_order(platform_name, items, total)
+        print(f"   -> POS: Should pop up an Alert Modal to 'Accept' this order.")
+        print(f"   -> KDS: Should show a Pending Card (Yellow/Blue).")
+        print(f"   -> NEXT STEP: Go to POS and click 'ACCEPT' to start cooking/inventory.")
+
+# ==========================================
+# MAIN LOOP
+# ==========================================
+
+if __name__ == "__main__":
+    print("🚀 Sidoarjo Full System Simulator")
+    print("This script connects to your Database to test POS, KDS, and Inventory.")
+    
+    while True:
+        print("\nChoose Simulation Type:")
+        print("1. Walk-in Customer (Direct to Kitchen)")
+        print("2. GrabFood Order (Needs Acceptance)")
+        print("3. GoFood Order (Needs Acceptance)")
+        print("4. ShopeeFood Order (Needs Acceptance)")
+        print("5. Exit")
+        
+        choice = input("\nEnter choice (1-5): ").strip()
+        
+        if choice == '1':
+            simulate_walkin()
+        elif choice == '2':
+            simulate_platform('GRAB')
+        elif choice == '3':
+            simulate_platform('GOFOOD')
+        elif choice == '4':
+            simulate_platform('SHOPEE')
+        elif choice == '5':
+            break
+        else:
+            print("Invalid choice.")
+
+        input("\nPress Enter to continue...")

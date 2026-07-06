@@ -1,0 +1,3494 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>POS System</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="supabase.min.js"></script>
+    <style>
+        body { background:#f8f9fa; font-family:sans-serif; display:flex; flex-direction:column; height:100vh; overflow:hidden; }
+        .main-content { overflow-y:auto; height:100%; }
+        .sidebar      { background:white; border-left:1px solid #dee2e6; overflow-y:auto; height:100%; }
+        .product-card { cursor:pointer; transition:transform .15s; border:1px solid #eee; }
+        .product-card:hover  { box-shadow:0 2px 8px rgba(0,0,0,.12); }
+        .product-card:active { transform:scale(.95); background:#f0f0f0; }
+        .cart-item    { border-bottom:1px solid #dee2e6; padding:8px 0; }
+
+        /* Acceptance countdown ring */
+        #timer-ring-wrap { position:relative; width:80px; height:80px; margin:0 auto 10px; }
+        #timer-ring-wrap svg { transform:rotate(-90deg); }
+        #timer-circle     { transition:stroke-dashoffset .9s linear; }
+        #timer-text       { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+                            font-size:1.4rem; font-weight:bold; font-family:monospace; }
+        #timer-text.urgent { color:#dc3545; animation:pulse .6s infinite; }
+        @keyframes pulse   { 0%,100%{opacity:1} 50%{opacity:.4} }
+
+        /* Sales dashboard */
+        .stat-card { border-radius:12px; padding:18px; color:white; }
+        .chart-bar { background:#0d6efd; border-radius:4px 4px 0 0; min-height:4px; transition:height .4s; }
+
+        /* ── PENDING QUEUE CARDS ── */
+        .pending-card { background:white; border:2px solid #ffc107; border-radius:10px;
+                        padding:10px 12px; min-width:220px; max-width:260px; flex-shrink:0; position:relative; }
+        .pending-card.urgent { border-color:#dc3545; }
+        .pending-mini-timer { font-size:1.2rem; font-weight:bold; font-family:monospace;
+                              min-width:36px; text-align:center; }
+
+        /* ── LOGIN OVERLAY ── */
+        #login-overlay {
+            position:fixed; inset:0; background:linear-gradient(135deg,#1a1a2e 0%,#16213e 50%,#0f3460 100%);
+            z-index:9999; display:flex; align-items:center; justify-content:center;
+        }
+        #login-overlay.d-none { display:none !important; }
+        .login-card { background:white; border-radius:20px; padding:32px 28px; width:360px; box-shadow:0 20px 60px rgba(0,0,0,.5); }
+        .pin-display { font-size:2rem; letter-spacing:12px; text-align:center; min-height:48px;
+                       font-family:monospace; color:#1a1a2e; margin:8px 0 16px; }
+        .pin-dot { display:inline-block; width:16px; height:16px; border-radius:50%;
+                   background:#0d6efd; margin:0 4px; animation:popin .15s ease; }
+        @keyframes popin { from{transform:scale(0)} to{transform:scale(1)} }
+        .numpad { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
+        .numpad-btn { border:none; border-radius:12px; padding:16px; font-size:1.3rem; font-weight:600;
+                      background:#f0f4ff; color:#1a1a2e; cursor:pointer; transition:all .1s;
+                      display:flex; align-items:center; justify-content:center; }
+        .numpad-btn:active { background:#0d6efd; color:white; transform:scale(.95); }
+        .numpad-btn.del   { background:#fff0f0; color:#dc3545; }
+        .numpad-btn.clear { background:#fff8e1; color:#856404; }
+        .user-select-item { cursor:pointer; border-radius:10px; padding:10px 14px; margin-bottom:6px;
+                            border:2px solid transparent; transition:.15s; background:#f8f9fa; }
+        .user-select-item:hover { border-color:#0d6efd; background:#f0f4ff; }
+        .user-select-item.selected { border-color:#0d6efd; background:#e8f0fe; }
+
+        /* ── ROLE BADGE COLOURS ── */
+        .role-OWNER      { background:#6f42c1; }
+        .role-MANAGER    { background:#0d6efd; }
+        .role-SUPERVISOR { background:#0dcaf0; color:#000 !important; }
+        .role-CASHIER    { background:#198754; }
+        .role-KITCHEN    { background:#fd7e14; }
+
+        /* ── NAV TABS (hide/show by role) ── */
+        .nav-tab-btn { transition:opacity .2s; }
+        .nav-tab-btn.hidden-by-role { display:none !important; }
+
+        /* ── FIRST TIME SETUP ── */
+        #setup-card { background:white; border-radius:20px; padding:32px; width:420px; box-shadow:0 20px 60px rgba(0,0,0,.5); }
+    </style>
+</head>
+<body>
+
+<!-- ═══════════════════════════════════════════════════════
+     LOGIN OVERLAY — Shown on every page load.
+     Hidden only after successful PIN verification.
+     data-bs-backdrop="static" prevents accidental dismiss.
+════════════════════════════════════════════════════════ -->
+<div id="login-overlay">
+
+    <!-- STARTUP ERROR (shown if JS crashes before login renders) -->
+    <div id="startup-error" class="d-none text-center text-white p-4" style="max-width:500px;">
+        <div style="font-size:3rem;">⚠️</div>
+        <h4 class="mt-2">Startup Error</h4>
+        <pre id="startup-error-msg" class="text-warning mt-2" style="font-size:0.8rem;white-space:pre-wrap;text-align:left;"></pre>
+        <button class="btn btn-outline-light mt-3" onclick="location.reload()">🔄 Reload</button>
+    </div>
+
+    <!-- FIRST-TIME SETUP (shown when pos_users table is empty) -->
+    <div id="setup-card" class="d-none">
+        <div class="text-center mb-4">
+            <div style="font-size:3rem;">🍽️</div>
+            <h4 class="fw-bold mt-2">First Time Setup</h4>
+            <p class="text-muted small">No staff accounts found. Create your Owner account to get started.</p>
+        </div>
+        <div class="mb-3">
+            <label class="form-label fw-semibold">Your Name</label>
+            <input type="text" id="setup-name" class="form-control" placeholder="e.g. Ahmad (Owner)">
+        </div>
+        <div class="mb-3">
+            <label class="form-label fw-semibold">Set 6-Digit PIN</label>
+            <input type="password" id="setup-pin" class="form-control" maxlength="6"
+                   placeholder="••••••" inputmode="numeric" pattern="[0-9]{6}">
+        </div>
+        <div class="mb-4">
+            <label class="form-label fw-semibold">Confirm PIN</label>
+            <input type="password" id="setup-pin2" class="form-control" maxlength="6"
+                   placeholder="••••••" inputmode="numeric" pattern="[0-9]{6}">
+        </div>
+        <button class="btn btn-primary w-100 btn-lg" onclick="createFirstOwner()">Create Owner Account →</button>
+        <div id="setup-error" class="alert alert-danger mt-3 d-none small"></div>
+    </div>
+
+    <!-- NORMAL LOGIN (shown when users exist) -->
+    <div id="login-card" class="login-card d-none">
+        <!-- Step 1: Select user -->
+        <div id="login-step-user">
+            <div class="text-center mb-4">
+                <div style="font-size:2.5rem;">🍽️</div>
+                <h5 class="fw-bold mt-1 mb-0">POS Login</h5>
+                <small class="text-muted">Select your name</small>
+            </div>
+            <div id="user-list">
+                <div class="text-center text-muted py-3">Loading staff...</div>
+            </div>
+            <button class="btn btn-primary w-100 mt-3" id="btn-next-to-pin"
+                    onclick="loginStepPin()" disabled>Next →</button>
+        </div>
+
+        <!-- Step 2: Enter PIN -->
+        <div id="login-step-pin" class="d-none">
+            <div class="text-center mb-3">
+                <button class="btn btn-sm btn-link text-muted p-0 mb-2" onclick="loginStepBack()">← Back</button>
+                <div style="font-size:1.8rem;">🔐</div>
+                <h6 class="fw-bold mb-0" id="pin-user-label">Enter PIN</h6>
+                <small class="text-muted" id="pin-role-label"></small>
+            </div>
+            <div class="pin-display" id="pin-display">——————</div>
+            <div class="numpad">
+                <button class="numpad-btn" onclick="pinKey('1')">1</button>
+                <button class="numpad-btn" onclick="pinKey('2')">2</button>
+                <button class="numpad-btn" onclick="pinKey('3')">3</button>
+                <button class="numpad-btn" onclick="pinKey('4')">4</button>
+                <button class="numpad-btn" onclick="pinKey('5')">5</button>
+                <button class="numpad-btn" onclick="pinKey('6')">6</button>
+                <button class="numpad-btn" onclick="pinKey('7')">7</button>
+                <button class="numpad-btn" onclick="pinKey('8')">8</button>
+                <button class="numpad-btn" onclick="pinKey('9')">9</button>
+                <button class="numpad-btn clear" onclick="pinClear()">CLR</button>
+                <button class="numpad-btn" onclick="pinKey('0')">0</button>
+                <button class="numpad-btn del" onclick="pinDel()">⌫</button>
+            </div>
+            <div id="pin-error" class="text-danger text-center mt-2 small fw-semibold" style="min-height:20px;"></div>
+            <div id="pin-lockout" class="alert alert-danger mt-2 py-2 small text-center d-none">
+                🔒 Too many failed attempts. Wait <span id="lockout-countdown">10:00</span>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════
+     CHECKOUT MODAL
+════════════════════════════════════════════════════════ -->
+<div class="modal fade" id="checkoutModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="checkout-modal-title">💳 Confirm Payment</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body text-center">
+                <!-- Payment method selector -->
+                <div class="d-flex justify-content-center gap-2 mb-3">
+                    <button id="pay-btn-qris" class="btn btn-primary btn-sm px-3 active-pay"
+                            onclick="selectPaymentMethod('QRIS')">💳 QRIS</button>
+                    <button id="pay-btn-cash" class="btn btn-outline-secondary btn-sm px-3"
+                            onclick="selectPaymentMethod('CASH')">💵 Cash</button>
+                </div>
+                <!-- QRIS section -->
+                <div id="checkout-qris-section">
+                    <img src="https://upload.wikimedia.org/wikipedia/commons/d/d0/QR_code_for_mobile_English_Wikipedia.svg"
+                         class="img-fluid mb-3" style="max-width:160px;" alt="QRIS">
+                </div>
+                <!-- Cash section -->
+                <div id="checkout-cash-section" class="d-none">
+                    <div class="row g-2 justify-content-center mb-2">
+                        <div class="col-6">
+                            <label class="form-label small fw-semibold">Cash Received (Rp)</label>
+                            <input type="number" id="cash-received" class="form-control text-center fw-bold"
+                                   min="0" step="1000" oninput="calcChange()">
+                        </div>
+                    </div>
+                    <div id="cash-change-display" class="d-none mb-2">
+                        <span class="badge bg-success fs-6">Change: Rp <span id="cash-change-amount">0</span></span>
+                    </div>
+                </div>
+                <h4 id="checkout-total-display" class="fw-bold text-primary mb-2">Rp 0</h4>
+                <p class="text-muted small mb-2" id="checkout-prep-time"></p>
+                <div class="form-check d-flex align-items-center justify-content-center gap-2">
+                    <input class="form-check-input" type="checkbox" id="confirmPayment">
+                    <label class="form-check-label fw-semibold" for="confirmPayment">Customer has paid</label>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button class="btn btn-success btn-lg" onclick="finalCheckout()">✅ Confirm & Place Order</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════
+     VOID WALK-IN ORDER MODAL
+════════════════════════════════════════════════════════ -->
+<div class="modal fade" id="voidModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border-warning border-2">
+            <div class="modal-header bg-warning bg-opacity-25">
+                <h5 class="modal-title">🚫 Void Walk-in Order</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <div id="void-order-info" class="mb-3"></div>
+                <div class="mb-3">
+                    <label class="form-label fw-semibold">Reason for void</label>
+                    <select id="void-reason" class="form-select">
+                        <option value="Wrong order entered">Wrong order entered</option>
+                        <option value="Customer changed mind">Customer changed mind</option>
+                        <option value="Duplicate order">Duplicate order</option>
+                        <option value="Other">Other</option>
+                    </select>
+                </div>
+                <div class="alert alert-warning py-2 small">
+                    ⚠️ This will cancel the order and restore inventory.
+                    Walk-in orders from the <strong>last 2 hours</strong> only.
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button class="btn btn-danger" onclick="confirmVoidOrder()">🚫 Confirm Void</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════
+     INCOMING PLATFORM ORDER MODAL
+     NOTE: data-bs-backdrop="static" prevents accidental dismiss.
+     The 90-second timer auto-rejects if no action taken —
+     aligned with GrabFood/GoFood's acceptance window policy.
+════════════════════════════════════════════════════════ -->
+<div class="modal fade" id="incomingModal" tabindex="-1" data-bs-backdrop="static" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border-warning border-3">
+            <div class="modal-header bg-warning py-2">
+                <h5 class="modal-title">🔔 New Platform Order!</h5>
+                <small class="ms-auto text-danger fw-bold">Auto-rejects if not acted upon</small>
+            </div>
+            <div class="modal-body">
+                <!-- Countdown ring -->
+                <div id="timer-ring-wrap">
+                    <svg width="80" height="80" viewBox="0 0 80 80">
+                        <circle cx="40" cy="40" r="34" fill="none" stroke="#e9ecef" stroke-width="8"/>
+                        <circle id="timer-circle" cx="40" cy="40" r="34" fill="none"
+                                stroke="#28a745" stroke-width="8"
+                                stroke-dasharray="213.6" stroke-dashoffset="0"
+                                stroke-linecap="round"/>
+                    </svg>
+                    <div id="timer-text">90</div>
+                </div>
+                <div id="incoming-order-body"><!-- Injected dynamically --></div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-danger"  onclick="rejectIncomingOrder('MERCHANT_REJECT')">✗ Reject</button>
+                <button class="btn btn-success" onclick="acceptIncomingOrder()">✓ Accept</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════ NAVBAR ═══ -->
+<nav class="navbar navbar-light bg-white border-bottom flex-shrink-0 px-3 gap-2">
+    <span class="navbar-brand fw-bold me-0">🍽️ POS</span>
+    <span class="badge bg-secondary" id="connection-badge">Connecting...</span>
+
+    <!-- Logged-in user badge -->
+    <span class="badge role-CASHIER ms-1" id="current-user-badge" style="display:none;">
+        👤 <span id="current-user-name"></span>
+    </span>
+
+    <div class="btn-group ms-auto flex-wrap">
+        <button class="btn btn-sm btn-outline-secondary nav-tab-btn" id="nav-pos"
+                onclick="switchTab('pos')">POS</button>
+        <button class="btn btn-sm btn-outline-secondary nav-tab-btn hidden-by-role" id="nav-menu"
+                onclick="switchTab('menu')">Menu</button>
+        <button class="btn btn-sm btn-outline-secondary nav-tab-btn hidden-by-role" id="nav-inventory"
+                onclick="switchTab('inventory')">Inventory</button>
+        <button class="btn btn-sm btn-outline-secondary nav-tab-btn hidden-by-role" id="nav-sales"
+                onclick="switchTab('sales')">📊 Sales</button>
+        <button class="btn btn-sm btn-outline-secondary nav-tab-btn hidden-by-role" id="nav-reconcile"
+                onclick="switchTab('reconcile')">💰 Reconcile</button>
+        <button class="btn btn-sm btn-outline-secondary nav-tab-btn hidden-by-role" id="nav-users"
+                onclick="switchTab('users')">👥 Users</button>
+        <button class="btn btn-sm btn-outline-secondary nav-tab-btn hidden-by-role" id="nav-settings"
+                onclick="switchTab('settings')">⚙️ Settings</button>
+        <button class="btn btn-sm btn-outline-danger ms-2" onclick="logout()" id="btn-logout"
+                style="display:none;" title="Logout">↩ Logout</button>
+    </div>
+</nav>
+
+<!-- ═══════════════════════════════════════════════════════
+     TAB 1: POS
+════════════════════════════════════════════════════════ -->
+<div id="tab-pos" class="container-fluid p-0 d-flex flex-column flex-grow-1 overflow-hidden">
+
+    <!-- ── PENDING ORDERS QUEUE (always visible when orders exist) ── -->
+    <div id="pending-queue-wrap" class="d-none border-bottom bg-warning bg-opacity-10"
+         style="flex-shrink:0; overflow-x:auto; padding:8px 12px;">
+        <div class="d-flex align-items-center gap-2 mb-1">
+            <span class="fw-semibold small">🔔 Pending Platform Orders</span>
+            <span class="badge bg-danger" id="pending-count">0</span>
+            <span class="text-muted small ms-1">— act before timer runs out</span>
+        </div>
+        <div id="pending-queue" class="d-flex gap-2" style="min-height:100px;"></div>
+    </div>
+
+    <!-- ── PRODUCT GRID + CART ── -->
+    <div class="d-flex flex-grow-1 overflow-hidden p-3">
+        <div class="col-md-8 main-content pe-2">
+            <div class="row g-2" id="product-grid">
+                <div class="col-12 text-center text-muted py-5">Loading products...</div>
+            </div>
+        </div>
+        <div class="col-md-4 sidebar ps-3">
+            <h5 class="mt-2">🛒 Current Order</h5>
+            <div id="cart-container"><p class="text-muted text-center mt-3">Cart is empty.</p></div>
+            <hr>
+            <div class="d-flex justify-content-between fw-bold fs-5">
+                <span>Total</span>
+                <span id="cart-total">Rp 0</span>
+            </div>
+            <p class="text-muted small mb-1" id="pos-prep-estimate"></p>
+            <button class="btn btn-primary w-100 mt-2 btn-lg" onclick="checkout()">CHECKOUT</button>
+            <button class="btn btn-outline-danger w-100 mt-2" onclick="clearCart()">Clear Cart</button>
+            <button class="btn btn-outline-warning w-100 mt-2 btn-sm" id="btn-void-order"
+                    onclick="openVoidModal()" style="display:none;">
+                🚫 Void Last Walk-in Order
+            </button>
+        </div>
+    </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════
+     TAB 2: MENU MANAGER (3 sub-tabs)
+     - Menu Items  : edit name/price/prep/station/status
+     - Recipes     : link ingredients + qty per menu item
+     - Platform IDs: map Grab/GoFood/Shopee item IDs
+════════════════════════════════════════════════════════ -->
+<div id="tab-menu" class="container-fluid p-3 d-none" style="overflow-y:auto;max-height:calc(100vh - 56px);">
+    <div class="d-flex justify-content-between align-items-center mb-3">
+        <h3 class="mb-0">Menu Management</h3>
+        <button class="btn btn-sm btn-outline-primary" onclick="switchTab('pos')">← Back</button>
+    </div>
+
+    <!-- Sub-tab nav -->
+    <ul class="nav nav-tabs mb-3" id="menu-subtabs">
+        <li class="nav-item">
+            <button class="nav-link active" id="msub-items-btn"
+                    onclick="menuSubTab('items')">🍽️ Menu Items</button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="msub-recipes-btn"
+                    onclick="menuSubTab('recipes')">📦 Recipes</button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="msub-platforms-btn"
+                    onclick="menuSubTab('platforms')">🔗 Platform IDs</button>
+        </li>
+    </ul>
+
+    <!-- ─── SUB-TAB A: Menu Items ────────────────────────── -->
+    <div id="msub-items">
+        <table class="table table-bordered bg-white table-sm">
+            <thead class="table-light">
+                <tr><th>Name</th><th>Price</th><th>Prep (min)</th><th>Station</th><th>Status</th><th>Action</th></tr>
+            </thead>
+            <tbody id="menu-manager-body">
+                <tr><td colspan="6" class="text-center text-muted">Loading...</td></tr>
+            </tbody>
+        </table>
+        <!-- Add new menu item form (OWNER/MANAGER only) -->
+        <div id="add-menu-form" class="card shadow-sm border-success d-none mt-2">
+            <div class="card-header fw-semibold text-success py-2">➕ Add New Menu Item</div>
+            <div class="card-body">
+                <div class="row g-2 align-items-end">
+                    <div class="col-md-3">
+                        <label class="form-label small fw-semibold mb-1">Name</label>
+                        <input type="text" id="new-menu-name" class="form-control form-control-sm" placeholder="e.g. Es Teh Manis">
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small fw-semibold mb-1">Price (Rp)</label>
+                        <input type="number" id="new-menu-price" class="form-control form-control-sm" min="0" step="500" placeholder="8000">
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small fw-semibold mb-1">Prep (min)</label>
+                        <input type="number" id="new-menu-prep" class="form-control form-control-sm" min="1" max="120" value="10">
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small fw-semibold mb-1">Station</label>
+                        <select id="new-menu-station" class="form-select form-select-sm">
+                            <option>General</option><option>Hot</option><option>Cold</option>
+                            <option>Drinks</option><option>Grill</option><option>Fryer</option><option>Salad</option>
+                        </select>
+                    </div>
+                    <div class="col-md-1">
+                        <label class="form-label small fw-semibold mb-1">Status</label>
+                        <select id="new-menu-status" class="form-select form-select-sm">
+                            <option value="ACTIVE">Active</option>
+                            <option value="SOLD_OUT">Sold Out</option>
+                        </select>
+                    </div>
+                    <div class="col-md-2 d-flex gap-1">
+                        <button class="btn btn-success btn-sm flex-grow-1" onclick="saveNewMenuItem()">💾 Save</button>
+                        <button class="btn btn-outline-secondary btn-sm" onclick="document.getElementById('add-menu-form').classList.add('d-none')">✕</button>
+                    </div>
+                </div>
+                <div id="add-menu-error" class="text-danger small mt-2 d-none"></div>
+            </div>
+        </div>
+        <button id="btn-show-add-menu" class="btn btn-outline-success btn-sm mt-2 d-none"
+                onclick="document.getElementById('add-menu-form').classList.remove('d-none');this.classList.add('d-none')">
+            ➕ Add New Item
+        </button>
+    </div>
+
+    <!-- ─── SUB-TAB B: Recipes ───────────────────────────── -->
+    <div id="msub-recipes" class="d-none">
+        <div class="row g-3">
+            <!-- Left: pick a menu item -->
+            <div class="col-md-4">
+                <div class="card shadow-sm h-100">
+                    <div class="card-header fw-semibold">Select Menu Item</div>
+                    <div class="card-body p-2" id="recipe-menu-list"
+                         style="overflow-y:auto;max-height:420px;">
+                        <div class="text-muted text-center py-3">Loading...</div>
+                    </div>
+                </div>
+            </div>
+            <!-- Right: edit its ingredients -->
+            <div class="col-md-8">
+                <div class="card shadow-sm h-100">
+                    <div class="card-header fw-semibold d-flex justify-content-between align-items-center">
+                        <span>Ingredients for: <span id="recipe-item-name" class="text-primary">—</span></span>
+                        <button class="btn btn-sm btn-success" onclick="addRecipeRow()"
+                                id="btn-add-ingredient" disabled>+ Add Ingredient</button>
+                    </div>
+                    <div class="card-body p-0">
+                        <table class="table table-sm mb-0">
+                            <thead class="table-light">
+                                <tr><th>Material</th><th style="width:130px;">Qty</th><th style="width:60px;">Unit</th><th style="width:80px;">Action</th></tr>
+                            </thead>
+                            <tbody id="recipe-ingredients-body">
+                                <tr><td colspan="4" class="text-center text-muted py-3">
+                                    Select a menu item on the left
+                                </td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="card-footer text-muted small">
+                        Qty is per <strong>1 serving</strong> of the menu item (same unit as material stock).
+                        Changes are saved immediately when you click Save on each row.
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ─── SUB-TAB C: Platform IDs ─────────────────────── -->
+    <div id="msub-platforms" class="d-none">
+        <div class="alert alert-info small mb-3">
+            <strong>How to find your Platform Item IDs:</strong>
+            <ul class="mb-0 mt-1">
+                <li><strong>GrabFood:</strong> GrabMerchant → Menu → right-click item → Inspect, find <code>itemId</code> in the API response. Or use GrabFood Menu API <code>GET /grabfood/partner/v1/merchant/menu</code>.</li>
+                <li><strong>GoFood:</strong> GoBiz portal → Menu Manager → click item → URL contains item ID. Or use GoBiz Menu API <code>GET /v1/menu/items</code>.</li>
+                <li><strong>ShopeeFood:</strong> Seller Centre → Menu → click item → URL contains <code>item_id</code>. Or use Shopee Open API <code>GET /api/v2/ams/get_item_list</code>.</li>
+            </ul>
+            These IDs are required for stock-out and restock sync to work. Items without IDs will not sync to that platform.
+        </div>
+        <table class="table table-bordered bg-white table-sm align-middle">
+            <thead class="table-light">
+                <tr>
+                    <th>Menu Item</th>
+                    <th><span class="badge" style="background:#00AED6">GrabFood</span> Item ID</th>
+                    <th><span class="badge" style="background:#00B14F">GoFood</span> Item ID</th>
+                    <th><span class="badge" style="background:#EE4D2D">ShopeeFood</span> Item ID</th>
+                    <th>Action</th>
+                </tr>
+            </thead>
+            <tbody id="platform-ids-body">
+                <tr><td colspan="5" class="text-center text-muted">Loading...</td></tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════
+     TAB 3: INVENTORY
+     Includes restock UI with auto-reactivation + platform sync
+════════════════════════════════════════════════════════ -->
+<div id="tab-inventory" class="container-fluid p-3 d-none" style="overflow-y:auto;max-height:calc(100vh - 56px);">
+    <div class="d-flex justify-content-between align-items-center mb-3">
+        <h3 class="mb-0">Inventory</h3>
+        <button class="btn btn-sm btn-outline-primary" onclick="switchTab('pos')">← Back</button>
+    </div>
+
+    <!-- Sync status banner — shown after a restock sync -->
+    <div id="restock-sync-banner" class="d-none mb-3"></div>
+
+    <div class="table-responsive">
+        <table class="table table-bordered bg-white table-sm align-middle">
+            <thead class="table-light">
+                <tr>
+                    <th>Material</th>
+                    <th>Stock</th>
+                    <th>Unit</th>
+                    <th>Min Stock</th>
+                    <th>Unit Cost (Rp)</th>
+                    <th>Status</th>
+                    <th>Restock</th>
+                    <th>Save Cost</th>
+                </tr>
+            </thead>
+            <tbody id="inventory-body">
+                <tr><td colspan="8" class="text-center text-muted">Loading...</td></tr>
+            </tbody>
+        </table>
+    </div>
+
+    <!-- Add new raw material form (OWNER/MANAGER only) -->
+    <div id="add-material-form" class="card shadow-sm border-success d-none mt-3">
+        <div class="card-header fw-semibold text-success py-2">➕ Add New Raw Material</div>
+        <div class="card-body">
+            <div class="row g-2 align-items-end">
+                <div class="col-md-3">
+                    <label class="form-label small fw-semibold mb-1">Material Name</label>
+                    <input type="text" id="new-mat-name" class="form-control form-control-sm" placeholder="e.g. Gula Pasir">
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label small fw-semibold mb-1">Unit</label>
+                    <input type="text" id="new-mat-unit" class="form-control form-control-sm" placeholder="kg / liter / pcs">
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label small fw-semibold mb-1">Opening Stock</label>
+                    <input type="number" id="new-mat-stock" class="form-control form-control-sm" min="0" step="0.1" value="0">
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label small fw-semibold mb-1">Min Stock Alert</label>
+                    <input type="number" id="new-mat-min" class="form-control form-control-sm" min="0" step="0.1" value="1">
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label small fw-semibold mb-1">Unit Cost (Rp)</label>
+                    <input type="number" id="new-mat-cost" class="form-control form-control-sm" min="0" step="100" value="0">
+                </div>
+                <div class="col-md-1 d-flex gap-1">
+                    <button class="btn btn-success btn-sm flex-grow-1" onclick="saveNewMaterial()">💾</button>
+                    <button class="btn btn-outline-secondary btn-sm" onclick="document.getElementById('add-material-form').classList.add('d-none')">✕</button>
+                </div>
+            </div>
+            <div id="add-mat-error" class="text-danger small mt-2 d-none"></div>
+        </div>
+    </div>
+    <button id="btn-show-add-material" class="btn btn-outline-success btn-sm mt-3 d-none"
+            onclick="document.getElementById('add-material-form').classList.remove('d-none');this.classList.add('d-none')">
+        ➕ Add New Material
+    </button>
+
+    <!-- Restock history (last 10) -->
+    <div class="card shadow-sm mt-3" id="restock-history-card">
+        <div class="card-header fw-semibold d-flex justify-content-between">
+            <span>📋 Recent Restock History</span>
+            <button class="btn btn-sm btn-link p-0" onclick="loadRestockHistory()">Refresh</button>
+        </div>
+        <div class="card-body p-0">
+            <table class="table table-sm mb-0">
+                <thead class="table-light">
+                    <tr><th>Material</th><th>Added</th><th>Before</th><th>After</th><th>By</th><th>Time</th></tr>
+                </thead>
+                <tbody id="restock-history-body">
+                    <tr><td colspan="6" class="text-center text-muted py-2">Loading...</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════
+     TAB 4: DAILY SALES DASHBOARD (Tier 1)
+════════════════════════════════════════════════════════ -->
+<div id="tab-sales" class="container-fluid p-3 d-none" style="overflow-y:auto; max-height:calc(100vh - 56px);">
+    <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+        <h3 class="mb-0">📊 Sales Dashboard</h3>
+        <div class="d-flex gap-2 align-items-center flex-wrap">
+                <input type="date" id="sales-date-from" class="form-control form-control-sm" style="width:145px;">
+                <span class="text-muted small">→</span>
+                <input type="date" id="sales-date-to"   class="form-control form-control-sm" style="width:145px;">
+            <button class="btn btn-sm btn-primary" onclick="loadSalesDashboard()">Load</button>
+            <button class="btn btn-sm btn-outline-primary" onclick="switchTab('pos')">← Back</button>
+        </div>
+    </div>
+
+    <!-- Revenue KPI cards -->
+    <div class="row g-3 mb-4" id="sales-kpi-row">
+        <div class="col-6 col-md-3">
+            <div class="stat-card" style="background:#0d6efd;">
+                <div class="small opacity-75">Total Revenue</div>
+                <div class="fs-4 fw-bold" id="kpi-revenue">—</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="stat-card" style="background:#198754;">
+                <div class="small opacity-75">Total Orders</div>
+                <div class="fs-4 fw-bold" id="kpi-orders">—</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="stat-card" style="background:#6f42c1;">
+                <div class="small opacity-75">Avg Order Value</div>
+                <div class="fs-4 fw-bold" id="kpi-avg">—</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="stat-card" style="background:#dc3545;">
+                <div class="small opacity-75">Acceptance Rate</div>
+                <div class="fs-4 fw-bold" id="kpi-acceptance">—</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="row g-3">
+        <!-- Revenue by Platform -->
+        <div class="col-md-4">
+            <div class="card shadow-sm h-100">
+                <div class="card-header fw-semibold">Revenue by Platform</div>
+                <div class="card-body" id="sales-by-platform">
+                    <div class="text-center text-muted py-3">Select a date to load</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Hourly Order Distribution -->
+        <div class="col-md-5">
+            <div class="card shadow-sm h-100">
+                <div class="card-header fw-semibold">Orders by Hour</div>
+                <div class="card-body">
+                    <div id="hourly-chart" class="d-flex align-items-end gap-1" style="height:120px;">
+                        <div class="text-center text-muted w-100 py-3">Select a date to load</div>
+                    </div>
+                    <div id="hourly-labels" class="d-flex gap-1 mt-1" style="font-size:10px; color:#999;"></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Top Items -->
+        <div class="col-md-3">
+            <div class="card shadow-sm h-100">
+                <div class="card-header fw-semibold">Top 5 Items</div>
+                <div class="card-body p-2" id="sales-top-items">
+                    <div class="text-center text-muted py-3">Select a date to load</div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════
+     TAB 5: DAILY RECONCILIATION
+     Shows gross revenue, platform commissions, net receivable,
+     COGS, and gross profit per platform per day.
+     Commission rates are stored in platform_config table and
+     can be updated without redeployment.
+════════════════════════════════════════════════════════ -->
+<div id="tab-reconcile" class="container-fluid p-3 d-none" style="overflow-y:auto; max-height:calc(100vh - 56px);">
+    <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+        <h3 class="mb-0">💰 Daily Reconciliation</h3>
+        <div class="d-flex gap-2 align-items-center flex-wrap">
+                <input type="date" id="reconcile-date-from" class="form-control form-control-sm" style="width:145px;">
+                <span class="text-muted small">→</span>
+                <input type="date" id="reconcile-date-to"   class="form-control form-control-sm" style="width:145px;">
+            <button class="btn btn-sm btn-primary" onclick="loadReconciliation()">Load</button>
+            <button class="btn btn-sm btn-outline-secondary" onclick="switchTab('pos')">← Back</button>
+        </div>
+    </div>
+
+    <!-- Summary KPI row -->
+    <div class="row g-3 mb-4" id="reconcile-kpi-row">
+        <div class="col-6 col-md-3">
+            <div class="stat-card" style="background:#0d6efd;">
+                <div class="small opacity-75">Gross Revenue</div>
+                <div class="fs-5 fw-bold" id="rec-gross">—</div>
+                <div class="small opacity-75 mt-1">Before commission</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="stat-card" style="background:#dc3545;">
+                <div class="small opacity-75">Platform Commission</div>
+                <div class="fs-5 fw-bold" id="rec-commission">—</div>
+                <div class="small opacity-75 mt-1">Taken by platforms</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="stat-card" style="background:#198754;">
+                <div class="small opacity-75">Net Receivable</div>
+                <div class="fs-5 fw-bold" id="rec-net">—</div>
+                <div class="small opacity-75 mt-1">What you actually receive</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="stat-card" style="background:#6f42c1;">
+                <div class="small opacity-75">Est. Gross Profit</div>
+                <div class="fs-5 fw-bold" id="rec-profit">—</div>
+                <div class="small opacity-75 mt-1">Net revenue − COGS</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Breakdown by platform table -->
+    <div class="card shadow-sm mb-4">
+        <div class="card-header fw-semibold d-flex justify-content-between align-items-center">
+            <span>Breakdown by Platform</span>
+            <span class="small text-muted fw-normal">Commission rates editable in platform_config table</span>
+        </div>
+        <div class="card-body p-0">
+            <div class="table-responsive">
+                <table class="table table-bordered mb-0 table-sm align-middle">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Platform</th>
+                            <th class="text-end">Orders</th>
+                            <th class="text-end">Gross Revenue</th>
+                            <th class="text-end">Commission</th>
+                            <th class="text-end">Net Receivable</th>
+                            <th class="text-end">COGS</th>
+                            <th class="text-end">Gross Profit</th>
+                            <th class="text-center">Margin</th>
+                            <th class="text-center">Settlement</th>
+                        </tr>
+                    </thead>
+                    <tbody id="reconcile-table-body">
+                        <tr><td colspan="9" class="text-center text-muted py-3">Select a date to load</td></tr>
+                    </tbody>
+                    <tfoot id="reconcile-table-foot" class="table-light fw-bold"></tfoot>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- Cash vs Platform settlement alert -->
+    <div id="reconcile-alerts"></div>
+
+    <!-- COGS notice -->
+    <div class="alert alert-info small mb-0">
+        <strong>ℹ️ COGS accuracy note:</strong>
+        Gross profit is estimated based on <code>unit_cost</code> set on each raw material in the Inventory tab.
+        Items without a recipe or without unit_cost set will show COGS = 0. Fill in unit costs in Inventory for accurate margin data.
+        Commission rates can be updated in the <code>platform_config</code> table in your Supabase dashboard.
+    </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════
+     TAB 6: USER MANAGEMENT (OWNER only)
+     Segregation of duties: only OWNER can create/edit/deactivate
+     staff accounts. Managers cannot elevate their own access.
+════════════════════════════════════════════════════════ -->
+<div id="tab-users" class="container-fluid p-3 d-none" style="overflow-y:auto; max-height:calc(100vh - 56px);">
+    <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+        <h3 class="mb-0">👥 User Management</h3>
+        <button class="btn btn-primary btn-sm" onclick="openUserForm()">+ Add Staff</button>
+    </div>
+
+    <!-- Add / Edit form (hidden by default) -->
+    <div id="user-form-card" class="card shadow-sm mb-4 d-none">
+        <div class="card-header fw-semibold" id="user-form-title">Add New Staff</div>
+        <div class="card-body">
+            <input type="hidden" id="uf-id">
+            <div class="row g-3">
+                <div class="col-md-4">
+                    <label class="form-label fw-semibold">Full Name <span class="text-danger">*</span></label>
+                    <input type="text" id="uf-name" class="form-control" placeholder="e.g. Budi Santoso">
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label fw-semibold">Role <span class="text-danger">*</span></label>
+                    <select id="uf-role" class="form-select">
+                        <option value="CASHIER">CASHIER — POS only</option>
+                        <option value="KITCHEN">KITCHEN — KDS only</option>
+                        <option value="SUPERVISOR">SUPERVISOR — POS + Inventory + Sales</option>
+                        <option value="MANAGER">MANAGER — All except Users & Settings</option>
+                        <option value="OWNER">OWNER — Full access</option>
+                    </select>
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label fw-semibold">
+                        6-Digit PIN <span class="text-danger">*</span>
+                        <small class="text-muted fw-normal" id="pin-edit-hint">(leave blank to keep current)</small>
+                    </label>
+                    <input type="password" id="uf-pin" class="form-control" maxlength="6"
+                           placeholder="••••••" inputmode="numeric">
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label fw-semibold">Status</label>
+                    <select id="uf-active" class="form-select">
+                        <option value="true">Active</option>
+                        <option value="false">Inactive</option>
+                    </select>
+                </div>
+            </div>
+            <div class="mt-3 d-flex gap-2">
+                <button class="btn btn-success" onclick="saveUser()">💾 Save</button>
+                <button class="btn btn-outline-secondary" onclick="closeUserForm()">Cancel</button>
+            </div>
+            <div id="uf-error" class="alert alert-danger mt-2 d-none small"></div>
+        </div>
+    </div>
+
+    <!-- Role reference card -->
+    <div class="card shadow-sm mb-4 border-info">
+        <div class="card-header fw-semibold bg-info bg-opacity-10">📋 Role Access Reference</div>
+        <div class="card-body p-0">
+            <div class="table-responsive">
+                <table class="table table-sm table-bordered mb-0 text-center" style="font-size:13px;">
+                    <thead class="table-light">
+                        <tr>
+                            <th class="text-start">Feature</th>
+                            <th>OWNER</th><th>MANAGER</th><th>SUPERVISOR</th><th>CASHIER</th><th>KITCHEN</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr><td class="text-start">POS (take orders)</td>
+                            <td>✅</td><td>✅</td><td>✅</td><td>✅</td><td>🔀 KDS</td></tr>
+                        <tr><td class="text-start">Accept/Reject platform orders</td>
+                            <td>✅</td><td>✅</td><td>✅</td><td>✅</td><td>—</td></tr>
+                        <tr><td class="text-start">Menu Manager (edit)</td>
+                            <td>✅</td><td>✅</td><td>—</td><td>—</td><td>—</td></tr>
+                        <tr><td class="text-start">Inventory (edit costs)</td>
+                            <td>✅</td><td>✅</td><td>👁 View</td><td>—</td><td>—</td></tr>
+                        <tr><td class="text-start">Sales Dashboard</td>
+                            <td>✅</td><td>✅</td><td>✅</td><td>—</td><td>—</td></tr>
+                        <tr><td class="text-start">Reconciliation</td>
+                            <td>✅</td><td>✅</td><td>—</td><td>—</td><td>—</td></tr>
+                        <tr><td class="text-start fw-semibold">User Management</td>
+                            <td>✅</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+                        <tr><td class="text-start fw-semibold">Settings</td>
+                            <td>✅</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- Staff list table -->
+    <div class="card shadow-sm">
+        <div class="card-header fw-semibold">Staff Accounts</div>
+        <div class="card-body p-0">
+            <table class="table table-bordered mb-0 table-sm align-middle">
+                <thead class="table-light">
+                    <tr><th>Name</th><th>Role</th><th>Status</th><th>Created</th><th>Actions</th></tr>
+                </thead>
+                <tbody id="users-table-body">
+                    <tr><td colspan="5" class="text-center text-muted py-3">Loading...</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════
+     TAB 7: SETTINGS (OWNER only)
+     Email config, auto-logout, and system preferences.
+     All values stored in system_config table — adjustable
+     without redeployment.
+════════════════════════════════════════════════════════ -->
+<div id="tab-settings" class="container-fluid p-3 d-none" style="overflow-y:auto; max-height:calc(100vh - 56px);">
+    <h3 class="mb-4">⚙️ Settings</h3>
+
+    <!-- Email Notification Settings -->
+    <div class="card shadow-sm mb-4">
+        <div class="card-header fw-semibold">📧 Nightly Summary Email</div>
+        <div class="card-body">
+            <div class="row g-3">
+                <div class="col-md-5">
+                    <label class="form-label fw-semibold">Recipient Email</label>
+                    <input type="email" id="cfg-email" class="form-control"
+                           placeholder="owner@example.com">
+                    <small class="text-muted">Daily summary sent here at 23:00 WIB</small>
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label fw-semibold">Enable Email Reports</label>
+                    <select id="cfg-email-enabled" class="form-select">
+                        <option value="true">Enabled</option>
+                        <option value="false">Disabled</option>
+                    </select>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label fw-semibold">Business Name (in reports)</label>
+                    <input type="text" id="cfg-biz-name" class="form-control" placeholder="My Restaurant">
+                </div>
+            </div>
+            <div class="alert alert-info small mt-3 mb-0">
+                <strong>Setup required:</strong> Email sending uses
+                <a href="https://resend.com" target="_blank">Resend.com</a> (free tier: 100 emails/day).
+                Sign up, get your API key, and add <code>RESEND_API_KEY</code> to Netlify environment variables.
+                Also add <code>RESEND_FROM_EMAIL</code> (your verified sender email).
+            </div>
+        </div>
+    </div>
+
+    <!-- Security Settings -->
+    <div class="card shadow-sm mb-4">
+        <div class="card-header fw-semibold">🔒 Security</div>
+        <div class="card-body">
+            <div class="row g-3">
+                <div class="col-md-4">
+                    <label class="form-label fw-semibold">Auto-Logout After (hours)</label>
+                    <input type="number" id="cfg-logout-hours" class="form-control"
+                           min="1" max="24" placeholder="8">
+                    <small class="text-muted">Session clears after this many inactive hours</small>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label fw-semibold">Max Failed PIN Attempts</label>
+                    <input type="number" id="cfg-max-attempts" class="form-control"
+                           min="3" max="10" placeholder="5">
+                    <small class="text-muted">Lockout triggered after this many failures</small>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <button class="btn btn-success btn-lg" onclick="saveSettings()">💾 Save All Settings</button>
+    <div id="settings-feedback" class="alert mt-3 d-none small"></div>
+
+    <!-- Manual Order Backfill (Netlify downtime recovery) -->
+    <div class="card shadow-sm mt-4 border-warning">
+        <div class="card-header fw-semibold">🔄 Manual Order Backfill</div>
+        <div class="card-body">
+            <p class="small text-muted mb-3">
+                Use this if Netlify was down and platform orders were not received.
+                Enter the affected date, then import each order manually.
+                Inventory deduction and COGS will <strong>not</strong> be applied — 
+                this is a data record only.
+            </p>
+            <div class="row g-2 align-items-end mb-3">
+                <div class="col-md-3">
+                    <label class="form-label small fw-semibold mb-1">Order Date</label>
+                    <input type="date" id="backfill-date" class="form-control form-control-sm">
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label small fw-semibold mb-1">Platform</label>
+                    <select id="backfill-platform" class="form-select form-select-sm">
+                        <option value="GOFOOD">GoFood</option>
+                        <option value="GRAB">GrabFood</option>
+                        <option value="SHOPEE">ShopeeFood</option>
+                    </select>
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label small fw-semibold mb-1">Platform Order ID</label>
+                    <input type="text" id="backfill-order-id" class="form-control form-control-sm"
+                           placeholder="e.g. F-123456789">
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label small fw-semibold mb-1">Total Amount (Rp)</label>
+                    <input type="number" id="backfill-amount" class="form-control form-control-sm"
+                           min="0" step="1000" placeholder="50000">
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label small fw-semibold mb-1">Customer Name</label>
+                    <input type="text" id="backfill-customer" class="form-control form-control-sm"
+                           placeholder="Optional">
+                </div>
+            </div>
+            <div class="mb-3">
+                <label class="form-label small fw-semibold mb-1">
+                    Order Items
+                    <span class="text-muted fw-normal">(one per line: quantity × name, e.g. <code>2x Es Teh Manis</code>)</span>
+                </label>
+                <textarea id="backfill-items" class="form-control form-control-sm font-monospace"
+                          rows="3" placeholder="2x Es Teh Manis&#10;1x Nasi Goreng Spesial"></textarea>
+            </div>
+            <div class="d-flex gap-2 align-items-center">
+                <button class="btn btn-warning btn-sm" onclick="saveBackfillOrder()">📥 Import Order</button>
+                <span id="backfill-feedback" class="small"></span>
+            </div>
+            <div class="mt-3" id="backfill-recent">
+                <div class="small text-muted">Recent backfilled orders will appear here after import.</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Webhook URLs reference -->
+    <div class="card shadow-sm mt-4 border-secondary">
+        <div class="card-header fw-semibold">🔗 Platform Webhook URLs</div>
+        <div class="card-body">
+            <p class="small text-muted mb-2">Register these URLs in your platform merchant portals:</p>
+            <div class="mb-2">
+                <label class="small fw-semibold text-success">GrabFood</label>
+                <input type="text" class="form-control form-control-sm font-monospace" readonly
+                       value="https://YOUR-SITE.netlify.app/.netlify/functions/webhook-receiver?source=GRAB">
+            </div>
+            <div class="mb-2">
+                <label class="small fw-semibold" style="color:#00B14F;">GoFood</label>
+                <input type="text" class="form-control form-control-sm font-monospace" readonly
+                       value="https://YOUR-SITE.netlify.app/.netlify/functions/webhook-receiver?source=GOFOOD">
+            </div>
+            <div>
+                <label class="small fw-semibold text-danger">ShopeeFood</label>
+                <input type="text" class="form-control form-control-sm font-monospace" readonly
+                       value="https://YOUR-SITE.netlify.app/.netlify/functions/webhook-receiver?source=SHOPEE">
+            </div>
+            <small class="text-muted mt-2 d-block">Replace YOUR-SITE with your actual Netlify subdomain.</small>
+        </div>
+    </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════
+     MAIN SCRIPT
+════════════════════════════════════════════════════════ -->
+<script>
+// ─── CONFIG ──────────────────────────────────────────────────────────────────
+const SUPABASE_URL  = 'https://zjjpliikccxyvdlvsueu.supabase.co';
+const SUPABASE_KEY  = 'sb_publishable_lxgWfwHvgPlnGd4s5zZd1A_T8GvSzh8';
+const BRIDGE_URL    = '/.netlify/functions/platform-bridge';
+const ACCEPT_TIMEOUT_SEC = 90;
+
+// ─── ROLE ACCESS MATRIX ──────────────────────────────────────────────────────
+// Single source of truth for what each role can access.
+// Update here to change permissions — no other code needs to change.
+const ROLE_ACCESS = {
+    OWNER:      ['pos','menu','inventory','sales','reconcile','users','settings'],
+    MANAGER:    ['pos','menu','inventory','sales','reconcile'],
+    SUPERVISOR: ['pos','inventory-view','sales'],  // inventory-view = no edit
+    CASHIER:    ['pos'],
+    KITCHEN:    []   // Kitchen staff are redirected to index.html (KDS)
+};
+
+// Which nav buttons map to which tabs
+const NAV_TAB_MAP = {
+    'nav-pos':       'pos',
+    'nav-menu':      'menu',
+    'nav-inventory': 'inventory',
+    'nav-sales':     'sales',
+    'nav-reconcile': 'reconcile',
+    'nav-users':     'users',
+    'nav-settings':  'settings'
+};
+
+// ─── STATE ───────────────────────────────────────────────────────────────────
+let client               = null;
+let cart                 = [];
+let products             = [];
+let currentIncomingOrder = null;
+let acceptTimerInterval  = null;
+let acceptTimerLeft      = 0;
+let checkoutModal, incomingModal;
+
+// Auth state
+let currentUser          = null;   // { id, name, role } from pos_users
+let sessionStartTime     = null;
+let autoLogoutTimer      = null;
+let pinBuffer            = '';
+let selectedLoginUser    = null;   // during login step 1
+let allLoginUsers        = [];     // cached from DB for login screen
+let lockoutUntil         = null;   // timestamp for login lockout
+let lockoutInterval      = null;
+let failedAttempts       = 0;
+let maxAttempts          = 5;      // overridden by system_config
+let lastWalkinOrderId    = null;
+let lastWalkinCart       = [];
+
+// ─── STARTUP ERROR DISPLAY ───────────────────────────────────────────────────
+function showStartupError(msg) {
+    const el = document.getElementById('startup-error');
+    const pre = document.getElementById('startup-error-msg');
+    if (el && pre) {
+        pre.textContent = msg;
+        el.classList.remove('d-none');
+    } else {
+        // Last-resort fallback if even the error div is missing
+        alert('POS startup error: ' + msg);
+    }
+}
+
+// ─── INIT ─────────────────────────────────────────────────────────────────────
+window.onload = async function () {
+    try {
+        // ── Step 1: Bootstrap modals ──────────────────────────────────────────
+        // Guard each one — a missing element throws without stopping the others
+        const getEl = (id) => {
+            const el = document.getElementById(id);
+            if (!el) throw new Error(`Missing DOM element: #${id}`);
+            return el;
+        };
+        checkoutModal = new bootstrap.Modal(getEl('checkoutModal'));
+        incomingModal = new bootstrap.Modal(getEl('incomingModal'));
+        voidModal     = new bootstrap.Modal(getEl('voidModal'));
+
+        // ── Step 2: Set default dates ─────────────────────────────────────────
+        const today = new Date().toISOString().split('T')[0];
+        document.getElementById('sales-date-from').value     = today;
+        document.getElementById('sales-date-to').value       = today;
+        document.getElementById('reconcile-date-from').value = today;
+        document.getElementById('reconcile-date-to').value   = today;
+
+        // ── Step 3: Init Supabase client ──────────────────────────────────────
+        if (typeof supabase !== 'undefined' && supabase.createClient) {
+            client = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+        } else if (typeof createClient !== 'undefined') {
+            client = createClient(SUPABASE_URL, SUPABASE_KEY);
+        } else {
+            throw new Error('supabase.min.js failed to load. Check that the file exists in your deployment root.');
+        }
+
+        // ── Step 4: Resume or show login ──────────────────────────────────────
+        const saved = sessionStorage.getItem('pos_session');
+        if (saved) {
+            try {
+                const sess = JSON.parse(saved);
+                const hoursElapsed = (Date.now() - sess.startTime) / 3600000;
+                const maxHours = parseInt(await getConfig('auto_logout_hours')) || 8;
+                if (hoursElapsed < maxHours && sess.user) {
+                    await resumeSession(sess.user, sess.startTime);
+                    return;
+                }
+            } catch { sessionStorage.removeItem('pos_session'); }
+        }
+
+        await showLoginScreen();
+
+    } catch (e) {
+        console.error('[POS] Startup crashed:', e);
+        showStartupError(e.message);
+    }
+};
+
+// ─── AUTH: SHOW LOGIN SCREEN ──────────────────────────────────────────────────
+async function showLoginScreen() {
+    document.getElementById('login-overlay').classList.remove('d-none');
+
+    const { data: users } = await client
+        .from('pos_users').select('id,name,role')
+        .eq('is_active', true).order('name');
+
+    if (!users || users.length === 0) {
+        // First-time setup
+        document.getElementById('setup-card').classList.remove('d-none');
+        document.getElementById('login-card').classList.add('d-none');
+        return;
+    }
+
+    allLoginUsers = users;
+    maxAttempts = parseInt(await getConfig('max_login_attempts')) || 5;
+
+    document.getElementById('login-card').classList.remove('d-none');
+    document.getElementById('setup-card').classList.add('d-none');
+    renderLoginUserList();
+}
+
+function renderLoginUserList() {
+    const colors = {
+        OWNER:'#6f42c1', MANAGER:'#0d6efd', SUPERVISOR:'#0dcaf0',
+        CASHIER:'#198754', KITCHEN:'#fd7e14'
+    };
+    document.getElementById('user-list').innerHTML = allLoginUsers.map(u => `
+        <div class="user-select-item d-flex align-items-center gap-2"
+             id="login-user-${u.id}"
+             onclick="selectLoginUser('${u.id}','${u.name}','${u.role}')">
+            <span class="badge" style="background:${colors[u.role]||'#999'};min-width:80px;">${u.role}</span>
+            <span class="fw-semibold">${u.name}</span>
+        </div>`).join('');
+    selectedLoginUser = null;
+    document.getElementById('btn-next-to-pin').disabled = true;
+}
+
+function selectLoginUser(id, name, role) {
+    selectedLoginUser = { id, name, role };
+    document.querySelectorAll('.user-select-item').forEach(el => el.classList.remove('selected'));
+    document.getElementById(`login-user-${id}`)?.classList.add('selected');
+    document.getElementById('btn-next-to-pin').disabled = false;
+}
+
+function loginStepPin() {
+    if (!selectedLoginUser) return;
+    if (isLockedOut()) { showLockout(); return; }
+    pinBuffer = '';
+    renderPinDisplay();
+    document.getElementById('login-step-user').classList.add('d-none');
+    document.getElementById('login-step-pin').classList.remove('d-none');
+    document.getElementById('pin-user-label').innerText = `Hello, ${selectedLoginUser.name}`;
+    document.getElementById('pin-role-label').innerText = selectedLoginUser.role;
+    document.getElementById('pin-error').innerText = '';
+}
+
+function loginStepBack() {
+    pinBuffer = '';
+    document.getElementById('login-step-pin').classList.add('d-none');
+    document.getElementById('login-step-user').classList.remove('d-none');
+}
+
+function pinKey(digit) {
+    if (pinBuffer.length >= 6) return;
+    pinBuffer += digit;
+    renderPinDisplay();
+    if (pinBuffer.length === 6) attemptLogin();
+}
+function pinDel()   { pinBuffer = pinBuffer.slice(0,-1); renderPinDisplay(); }
+function pinClear() { pinBuffer = ''; renderPinDisplay(); }
+
+function renderPinDisplay() {
+    const filled = pinBuffer.length;
+    document.getElementById('pin-display').innerHTML =
+        Array.from({length:6}, (_,i) =>
+            i < filled ? '<span class="pin-dot"></span>' : '—'
+        ).join('');
+}
+
+// ─── AUTH: PIN HASHING ────────────────────────────────────────────────────────
+// Uses Web Crypto API — PIN never leaves the browser in plain text.
+// Salt = userId + 'pos_salt_v1' prevents rainbow table attacks.
+async function hashPIN(pin, userId) {
+    const data = new TextEncoder().encode(pin + userId + 'pos_salt_v1');
+    const buf  = await crypto.subtle.digest('SHA-256', data);
+    return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2,'0')).join('');
+}
+
+// ─── AUTH: ATTEMPT LOGIN ──────────────────────────────────────────────────────
+async function attemptLogin() {
+    if (!selectedLoginUser) return;
+    if (isLockedOut()) { showLockout(); pinBuffer = ''; renderPinDisplay(); return; }
+
+    const hash = await hashPIN(pinBuffer, selectedLoginUser.id);
+    pinBuffer = '';
+    renderPinDisplay();
+
+    // Fetch full user record including pin_hash
+    const { data: user } = await client
+        .from('pos_users').select('*')
+        .eq('id', selectedLoginUser.id).eq('is_active', true).single();
+
+    const success = user && user.pin_hash === hash;
+
+    // Log attempt (audit trail)
+    client.from('login_attempts').insert([{
+        user_id: selectedLoginUser.id,
+        user_name: selectedLoginUser.name,
+        success
+    }]).then(() => {});  // fire and forget
+
+    if (success) {
+        failedAttempts = 0;
+        await startSession(user);
+    } else {
+        failedAttempts++;
+        if (failedAttempts >= maxAttempts) {
+            startLockout();
+        } else {
+            document.getElementById('pin-error').innerText =
+                `❌ Wrong PIN. ${maxAttempts - failedAttempts} attempt(s) left.`;
+        }
+    }
+}
+
+// ─── AUTH: SESSION START ──────────────────────────────────────────────────────
+async function startSession(user) {
+    currentUser      = { id: user.id, name: user.name, role: user.role };
+    sessionStartTime = Date.now();
+
+    sessionStorage.setItem('pos_session', JSON.stringify({
+        user: currentUser, startTime: sessionStartTime
+    }));
+
+    // Kitchen staff go straight to KDS
+    if (user.role === 'KITCHEN') {
+        window.location.href = 'index.html';
+        return;
+    }
+
+    document.getElementById('login-overlay').classList.add('d-none');
+    applyRoleUI(user.role);
+    initApp();
+}
+
+async function resumeSession(user, startTime) {
+    currentUser      = user;
+    sessionStartTime = startTime;
+    if (user.role === 'KITCHEN') { window.location.href = 'index.html'; return; }
+    document.getElementById('login-overlay').classList.add('d-none');
+    applyRoleUI(user.role);
+    initApp();
+}
+
+// ─── AUTH: APPLY ROLE UI ──────────────────────────────────────────────────────
+function applyRoleUI(role) {
+    const allowed = ROLE_ACCESS[role] || [];
+
+    // Show user badge in navbar
+    const badge = document.getElementById('current-user-badge');
+    badge.style.display = '';
+    badge.className = `badge role-${role} ms-1`;
+    document.getElementById('current-user-name').innerText = `${currentUser.name} (${role})`;
+    document.getElementById('btn-logout').style.display = '';
+
+    // Show/hide nav tab buttons based on role
+    Object.entries(NAV_TAB_MAP).forEach(([navId, tabName]) => {
+        const btn = document.getElementById(navId);
+        if (!btn) return;
+        const hasAccess = allowed.includes(tabName) || allowed.includes(tabName + '-view');
+        btn.classList.toggle('hidden-by-role', !hasAccess);
+    });
+
+    // SUPERVISOR inventory: show tab but disable edit (handled in loadInventory)
+
+    // Show Add New Item / Add New Material / Void buttons for OWNER + MANAGER only
+    const canEdit = ['OWNER','MANAGER'].includes(role);
+    const btnAddMenu = document.getElementById('btn-show-add-menu');
+    const btnAddMat  = document.getElementById('btn-show-add-material');
+    const btnVoid    = document.getElementById('btn-void-order');
+    if (btnAddMenu) btnAddMenu.classList.toggle('d-none', !canEdit);
+    if (btnAddMat)  btnAddMat.classList.toggle('d-none', !canEdit);
+    if (btnVoid)    btnVoid.style.display = (canEdit && lastWalkinOrderId) ? '' : 'none';
+
+    // Default to POS tab
+    switchTab('pos');
+}
+
+// ─── AUTH: LOGOUT ─────────────────────────────────────────────────────────────
+function logout() {
+    // ── 1. Stop all timers ────────────────────────────────────────────────────
+    // Without this, timers from the previous session fire on the next user's session
+    clearInterval(autoLogoutTimer);
+    stopTimer();                       // 90s acceptance ring timer
+    if (realtimeRetryTimer) { clearTimeout(realtimeRetryTimer); realtimeRetryTimer = null; }
+
+    // Stop all pending order countdown timers
+    Object.values(pendingOrders).forEach(entry => {
+        if (entry.intervalId) clearInterval(entry.intervalId);
+    });
+    pendingOrders = {};
+
+    // ── 2. Close realtime channel ─────────────────────────────────────────────
+    if (realtimeChannel) {
+        try { client.removeChannel(realtimeChannel); } catch(e) {}
+        realtimeChannel = null;
+    }
+
+    // ── 3. Clear session state ────────────────────────────────────────────────
+    currentUser         = null;
+    currentIncomingOrder = null;
+    lastWalkinOrderId   = null;
+    lastWalkinCart      = [];
+    cart                = [];
+    sessionStorage.removeItem('pos_session');
+
+    // ── 4. Reset navbar ───────────────────────────────────────────────────────
+    document.getElementById('current-user-badge').style.display = 'none';
+    document.getElementById('btn-logout').style.display = 'none';
+    const btnVoid = document.getElementById('btn-void-order');
+    if (btnVoid) btnVoid.style.display = 'none';
+    Object.keys(NAV_TAB_MAP).forEach(id => {
+        const btn = document.getElementById(id);
+        if (btn && id !== 'nav-pos') btn.classList.add('hidden-by-role');
+    });
+
+    // ── 5. Show login screen ──────────────────────────────────────────────────
+    loginStepBack();
+    renderLoginUserList();
+    document.getElementById('login-step-user').classList.remove('d-none');
+    document.getElementById('login-step-pin').classList.add('d-none');
+    document.getElementById('login-overlay').classList.remove('d-none');
+}
+
+// ─── AUTH: LOCKOUT ────────────────────────────────────────────────────────────
+function isLockedOut() {
+    return lockoutUntil && Date.now() < lockoutUntil;
+}
+
+function startLockout() {
+    lockoutUntil = Date.now() + 10 * 60 * 1000; // 10 minutes
+    failedAttempts = 0;
+    showLockout();
+}
+
+function showLockout() {
+    document.getElementById('pin-lockout').classList.remove('d-none');
+    document.getElementById('pin-error').innerText = '';
+    clearInterval(lockoutInterval);
+    lockoutInterval = setInterval(() => {
+        const remaining = lockoutUntil - Date.now();
+        if (remaining <= 0) {
+            clearInterval(lockoutInterval);
+            lockoutUntil = null;
+            document.getElementById('pin-lockout').classList.add('d-none');
+            return;
+        }
+        const m = Math.floor(remaining / 60000);
+        const s = Math.floor((remaining % 60000) / 1000);
+        document.getElementById('lockout-countdown').innerText =
+            `${m}:${String(s).padStart(2,'0')}`;
+    }, 1000);
+}
+
+// ─── AUTH: FIRST-TIME SETUP ───────────────────────────────────────────────────
+async function createFirstOwner() {
+    const name = document.getElementById('setup-name').value.trim();
+    const pin  = document.getElementById('setup-pin').value;
+    const pin2 = document.getElementById('setup-pin2').value;
+    const err  = document.getElementById('setup-error');
+
+    if (!name)              { showSetupError('Please enter your name.'); return; }
+    if (!/^\d{6}$/.test(pin))  { showSetupError('PIN must be exactly 6 digits.'); return; }
+    if (pin !== pin2)       { showSetupError('PINs do not match.'); return; }
+
+    // Generate a temporary UUID for hashing (we'll upsert with real UUID after)
+    const tempId = crypto.randomUUID();
+    const hash   = await hashPIN(pin, tempId);
+
+    const { data, error } = await client.from('pos_users').insert([{
+        id: tempId, name, role: 'OWNER', pin_hash: hash, is_active: true
+    }]).select().single();
+
+    if (error) { showSetupError('Error: ' + error.message); return; }
+
+    await startSession(data);
+}
+
+function showSetupError(msg) {
+    const el = document.getElementById('setup-error');
+    el.innerText = msg;
+    el.classList.remove('d-none');
+}
+
+// ─── MAIN APP INIT (called after successful login) ────────────────────────────
+function initApp() {
+    // Badge stays at 'Connecting...' until realtime channel confirms SUBSCRIBED
+    // setbadge is called by subscribeToOrders() callback — not here
+    loadProducts();
+    loadInventory();
+    loadMenuManager();
+    startOrderListener();
+
+    // Set auto-logout timer
+    getConfig('auto_logout_hours').then(h => {
+        const hours = parseInt(h) || 8;
+        clearInterval(autoLogoutTimer);
+        autoLogoutTimer = setTimeout(() => {
+            alert('Session expired after ' + hours + ' hours. Please log in again.');
+            logout();
+        }, hours * 3600 * 1000);
+    });
+}
+
+function setbadge(color, text) {
+    const b = document.getElementById('connection-badge');
+    b.className = `badge bg-${color}`;
+    b.innerText = text;
+}
+
+// ─── HELPERS: SYSTEM CONFIG ───────────────────────────────────────────────────
+async function getConfig(key) {
+    try {
+        const { data } = await client.from('system_config')
+            .select('value').eq('key', key).single();
+        return data?.value || null;
+    } catch { return null; }
+}
+
+// ─── ROLE GUARD ───────────────────────────────────────────────────────────────
+// Call at start of any sensitive function to prevent direct URL manipulation
+function requireRole(...roles) {
+    if (!currentUser || !roles.includes(currentUser.role)) {
+        alert('Access denied. Insufficient permissions.');
+        switchTab('pos');
+        return false;
+    }
+    return true;
+}
+
+// ─── TAB SWITCHING (role-aware) ───────────────────────────────────────────────
+function switchTab(tab) {
+    if (!currentUser) return;
+    const allowed = ROLE_ACCESS[currentUser.role] || [];
+
+    // Guard: verify role has access
+    if (tab !== 'pos' && !allowed.includes(tab) && !allowed.includes(tab + '-view')) {
+        alert('You do not have access to this section.');
+        return;
+    }
+
+    ['pos','menu','inventory','sales','reconcile','users','settings'].forEach(t =>
+        document.getElementById(`tab-${t}`)?.classList.add('d-none')
+    );
+    document.getElementById(`tab-${tab}`)?.classList.remove('d-none');
+
+    if (tab === 'menu')      loadMenuManager();
+    if (tab === 'inventory') loadInventory();
+    if (tab === 'sales')     loadSalesDashboard();
+    if (tab === 'reconcile') loadReconciliation();
+    if (tab === 'users')     { if (requireRole('OWNER')) loadUsers(); }
+    if (tab === 'settings')  { if (requireRole('OWNER')) loadSettings(); }
+}
+
+
+// ─── PLATFORM BRIDGE CALLER ──────────────────────────────────────────────────
+// All platform API calls go through the Netlify function.
+// If it fails (network, credential issue), fallbackToLocal=true means we still
+// update Supabase internally so KDS is not blocked.
+async function callBridge(action, platform, params) {
+    try {
+        const resp = await fetch(BRIDGE_URL, {
+            method:  'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body:    JSON.stringify({ action, platform, ...params })
+        });
+        const result = await resp.json();
+        if (!result.success) {
+            console.warn(`[Bridge] ${action}/${platform} failed: ${result.error}`);
+        }
+        return result;
+    } catch (e) {
+        console.error('[Bridge] Network error:', e);
+        return { success: false, fallbackToLocal: true, error: e.message };
+    }
+}
+
+// ─── PRODUCT GRID ─────────────────────────────────────────────────────────────
+async function loadProducts() {
+    const { data, error } = await client
+        .from('master_menu').select('*')
+        .eq('stock_status', 'ACTIVE').order('name');
+
+    const grid = document.getElementById('product-grid');
+    if (error) {
+        grid.innerHTML = `<div class="col-12"><div class="alert alert-danger">Error: ${error.message}</div></div>`;
+        return;
+    }
+    products = data || [];
+    if (!products.length) {
+        grid.innerHTML = `<div class="col-12"><div class="alert alert-warning">No active products. Go to Menu Manager.</div></div>`;
+        return;
+    }
+    grid.innerHTML = products.map(p => `
+        <div class="col-6 col-md-3 mb-2">
+            <div class="card product-card h-100" onclick="addToCart('${p.id}')">
+                <div class="card-body text-center py-3">
+                    <div class="badge bg-secondary mb-1" style="font-size:10px;">${p.station || 'General'}</div>
+                    <h6 class="card-title text-truncate mb-1">${p.name}</h6>
+                    <p class="card-text fw-bold text-primary mb-0">Rp ${p.base_price.toLocaleString()}</p>
+                    <small class="text-muted">~${p.prep_time_minutes || 10} min</small>
+                </div>
+            </div>
+        </div>
+    `).join('');
+}
+
+// ─── CART ─────────────────────────────────────────────────────────────────────
+function addToCart(id) {
+    const product  = products.find(p => p.id === id);
+    if (!product) return;
+    const existing = cart.find(c => c.id === id);
+    existing ? existing.qty++ : cart.push({ ...product, qty: 1 });
+    renderCart();
+}
+
+function removeFromCart(id) { cart = cart.filter(c => c.id !== id); renderCart(); }
+function clearCart()         { cart = []; renderCart(); }
+
+function renderCart() {
+    const container = document.getElementById('cart-container');
+    if (!cart.length) {
+        container.innerHTML = "<p class='text-muted text-center mt-3'>Cart is empty.</p>";
+        document.getElementById('cart-total').innerText    = 'Rp 0';
+        document.getElementById('pos-prep-estimate').innerText = '';
+        return;
+    }
+    let total = 0;
+    container.innerHTML = cart.map(item => {
+        const itemTotal = item.base_price * item.qty;
+        total += itemTotal;
+        return `
+            <div class="cart-item d-flex justify-content-between align-items-center">
+                <div>
+                    <div class="fw-semibold">${item.name}</div>
+                    <small class="text-muted">${item.qty} × Rp ${item.base_price.toLocaleString()}</small>
+                </div>
+                <div class="text-end">
+                    <div class="fw-bold">Rp ${itemTotal.toLocaleString()}</div>
+                    <button class="btn btn-sm btn-outline-danger py-0 px-1" onclick="removeFromCart('${item.id}')">✕</button>
+                </div>
+            </div>`;
+    }).join('');
+    document.getElementById('cart-total').innerText = 'Rp ' + total.toLocaleString();
+    document.getElementById('pos-prep-estimate').innerText = `Est. prep: ~${calcPrepTime(cart)} min`;
+}
+
+// Prep time = max item prep time + buffer for each extra item (parallel cooking assumption)
+function calcPrepTime(items) {
+    if (!items || !items.length) return 10;
+    const maxPrep   = Math.max(...items.map(i => i.prep_time_minutes || 10));
+    const totalQty  = items.reduce((s, i) => s + i.qty, 0);
+    return maxPrep + Math.floor(totalQty / 4) * 2; // +2 min per 4 items
+}
+
+// ─── CHECKOUT (WALK-IN) ───────────────────────────────────────────────────────
+// ─── PAYMENT METHOD SELECTION ────────────────────────────────────────────────
+function selectPaymentMethod(method) {
+    selectedPaymentMethod = method;
+    const isQris = method === 'QRIS';
+    document.getElementById('checkout-qris-section').classList.toggle('d-none', !isQris);
+    document.getElementById('checkout-cash-section').classList.toggle('d-none', isQris);
+    document.getElementById('pay-btn-qris').className = isQris
+        ? 'btn btn-primary btn-sm px-3'
+        : 'btn btn-outline-secondary btn-sm px-3';
+    document.getElementById('pay-btn-cash').className = !isQris
+        ? 'btn btn-success btn-sm px-3'
+        : 'btn btn-outline-secondary btn-sm px-3';
+    document.getElementById('checkout-modal-title').innerText = isQris
+        ? '💳 Confirm Payment (QRIS)' : '💵 Confirm Payment (Cash)';
+    if (!isQris) {
+        document.getElementById('cash-received').value = '';
+        document.getElementById('cash-change-display').classList.add('d-none');
+    }
+}
+
+function calcChange() {
+    const total    = cart.reduce((s, i) => s + i.base_price * i.qty, 0);
+    const received = parseFloat(document.getElementById('cash-received').value) || 0;
+    const change   = received - total;
+    const display  = document.getElementById('cash-change-display');
+    if (received > 0) {
+        document.getElementById('cash-change-amount').innerText =
+            Math.max(0, change).toLocaleString('id-ID');
+        display.classList.remove('d-none');
+        display.querySelector('.badge').className =
+            change >= 0 ? 'badge bg-success fs-6' : 'badge bg-danger fs-6';
+        document.getElementById('cash-change-amount').innerText =
+            change >= 0 ? change.toLocaleString('id-ID') : `KURANG Rp ${Math.abs(change).toLocaleString('id-ID')}`;
+    } else {
+        display.classList.add('d-none');
+    }
+}
+
+function checkout() {
+    if (!cart.length) { alert('Cart is empty!'); return; }
+    const total    = cart.reduce((s, i) => s + i.base_price * i.qty, 0);
+    const prepMins = calcPrepTime(cart);
+    // Reset to QRIS on each open
+    selectPaymentMethod('QRIS');
+    document.getElementById('checkout-total-display').innerText = 'Rp ' + total.toLocaleString();
+    document.getElementById('checkout-prep-time').innerText     = `Est. kitchen time: ~${prepMins} min`;
+    document.getElementById('confirmPayment').checked = false;
+    checkoutModal.show();
+}
+
+async function finalCheckout() {
+    if (!document.getElementById('confirmPayment').checked) {
+        alert('Please confirm the customer has paid.'); return;
+    }
+    // Validate cash amount if cash payment
+    if (selectedPaymentMethod === 'CASH') {
+        const received = parseFloat(document.getElementById('cash-received').value) || 0;
+        const total    = cart.reduce((s, i) => s + i.base_price * i.qty, 0);
+        if (received < total) {
+            alert(`Cash received (Rp ${received.toLocaleString()}) is less than total (Rp ${total.toLocaleString()}).`);
+            return;
+        }
+    }
+
+    const orderId  = `WALK-${Date.now()}`;
+    const total    = cart.reduce((s, i) => s + i.base_price * i.qty, 0);
+    const prepMins = calcPrepTime(cart);
+    const itemsPayload = cart.map(i => ({
+        name: i.name, price: i.base_price, quantity: i.qty,
+        station: i.station || 'General'
+    }));
+
+    // Calculate COGS from recipes × unit_cost
+    const cogs = await calcCOGS(cart);
+
+    const paymentNote = selectedPaymentMethod === 'CASH' ? 'Paid via Cash' : 'Paid via QRIS';
+
+    const { error } = await client.from('orders').insert([{
+        id: orderId, source: 'WALKIN',
+        items: itemsPayload, total_amount: total,
+        status: 'PREPARING', notes: paymentNote,
+        estimated_prep_minutes: prepMins,
+        accepted_at: new Date().toISOString(),
+        cogs_amount: cogs
+    }]);
+
+    if (error) { alert('Order failed: ' + error.message); return; }
+
+    await deductInventory(cart.map(i => ({ id: i.id, qty: i.qty })));
+
+    // Track last walk-in order for void feature
+    lastWalkinOrderId = orderId;
+    lastWalkinCart    = [...cart];  // snapshot for inventory restoration
+    const canEdit = currentUser && ['OWNER','MANAGER'].includes(currentUser.role);
+    const btnVoid = document.getElementById('btn-void-order');
+    if (btnVoid && canEdit) btnVoid.style.display = '';
+
+    checkoutModal.hide();
+    cart = [];
+    renderCart();
+    loadInventory();
+}
+
+// ─── VOID WALK-IN ORDER ──────────────────────────────────────────────────────
+function openVoidModal() {
+    if (!currentUser || !['OWNER','MANAGER'].includes(currentUser.role)) { alert('Access denied.'); return; }
+    if (!lastWalkinOrderId) { alert('No recent walk-in order to void.'); return; }
+
+    // Build order summary for the modal
+    const itemLines = lastWalkinCart.map(i =>
+        `${i.qty}× ${i.name} — Rp ${(i.base_price * i.qty).toLocaleString('id-ID')}`
+    ).join('<br>');
+    const total = lastWalkinCart.reduce((s,i) => s + i.base_price * i.qty, 0);
+    document.getElementById('void-order-info').innerHTML = `
+        <div class="border rounded p-2 bg-light small">
+            <div class="fw-semibold mb-1">Order: ${lastWalkinOrderId}</div>
+            ${itemLines}
+            <div class="fw-bold mt-1 border-top pt-1">Total: Rp ${total.toLocaleString('id-ID')}</div>
+        </div>`;
+    voidModal.show();
+}
+
+async function confirmVoidOrder() {
+    if (!currentUser || !['OWNER','MANAGER'].includes(currentUser.role)) { alert('Access denied.'); return; }
+    if (!lastWalkinOrderId) return;
+    const reason = document.getElementById('void-reason').value;
+
+    // 1. Cancel the order in DB
+    const { error } = await client.from('orders').update({
+        status:       'CANCELLED',
+        cancelled_at: new Date().toISOString(),
+        notes:        `VOIDED — ${reason}`
+    }).eq('id', lastWalkinOrderId);
+
+    if (error) { alert('Void failed: ' + error.message); return; }
+
+    // 2. Restore inventory (reverse the deduction)
+    for (const item of lastWalkinCart) {
+        const { data: recipes } = await client.from('recipes')
+            .select('material_id, quantity').eq('menu_id', item.id);
+        if (!recipes?.length) continue;
+        for (const recipe of recipes) {
+            const { data: mat } = await client.from('raw_materials')
+                .select('stock_qty').eq('id', recipe.material_id).single();
+            if (!mat) continue;
+            const restored = Math.round((mat.stock_qty + recipe.quantity * item.qty) * 1000) / 1000;
+            await client.from('raw_materials')
+                .update({ stock_qty: restored }).eq('id', recipe.material_id);
+        }
+        // Also reactivate menu item if it was SOLD_OUT due to this order
+        await client.rpc('check_and_reactivate_menu_items', { p_material_ids:
+            (await client.from('recipes').select('material_id').eq('menu_id', item.id))
+            .data?.map(r => r.material_id) || []
+        });
+    }
+
+    // 3. Clean up
+    lastWalkinOrderId = null;
+    lastWalkinCart    = [];
+    document.getElementById('btn-void-order').style.display = 'none';
+
+    voidModal.hide();
+    loadInventory();
+    loadProducts();
+    alert(`✅ Order voided successfully. Reason: ${reason}`);
+}
+
+// ─── COGS CALCULATION (client-side) ──────────────────────────────────────────
+// Sums (recipe.quantity × material.unit_cost) for all ingredients in the cart.
+// Falls back to 0 if recipe or unit_cost not configured — never blocks checkout.
+async function calcCOGS(cartItems) {
+    let totalCOGS = 0;
+    try {
+        for (const item of cartItems) {
+            const { data: recipes } = await client.from('recipes')
+                .select('quantity, material_id').eq('menu_id', item.id);
+            if (!recipes?.length) continue;
+
+            for (const recipe of recipes) {
+                const { data: mat } = await client.from('raw_materials')
+                    .select('unit_cost').eq('id', recipe.material_id).single();
+                if (mat?.unit_cost) {
+                    totalCOGS += recipe.quantity * mat.unit_cost * item.qty;
+                }
+            }
+        }
+    } catch (e) {
+        console.warn('[COGS] Calculation error (non-fatal):', e.message);
+    }
+    return Math.round(totalCOGS * 100) / 100;
+}
+
+// ─── INVENTORY DEDUCTION + AUTO STOCK-OUT SYNC ───────────────────────────────
+// After deducting, the DB trigger marks items SOLD_OUT.
+// We then detect which items changed and sync to ALL THREE platforms.
+async function deductInventory(items) {
+    // Fix 7: wrapped in try/catch — a DB error mid-deduction no longer silently
+    // corrupts partial stock without any signal to the caller.
+    // Fix 8: batched queries — single recipes fetch + single materials fetch
+    // instead of N×M sequential round-trips per item×ingredient.
+    try {
+        if (!items?.length) return { success: true };
+
+        const menuIds = items.map(i => i.id);
+
+        // ── Batch 1: fetch all recipes for all items in one query ────────────
+        const { data: allRecipes, error: recipeErr } = await client
+            .from('recipes').select('menu_id, material_id, quantity')
+            .in('menu_id', menuIds);
+        if (recipeErr) throw new Error('Recipe fetch failed: ' + recipeErr.message);
+        if (!allRecipes?.length) return { success: true };
+
+        // ── Batch 2: fetch all affected materials in one query ───────────────
+        const materialIds = [...new Set(allRecipes.map(r => r.material_id))];
+        const { data: allMats, error: matErr } = await client
+            .from('raw_materials').select('id, stock_qty')
+            .in('id', materialIds);
+        if (matErr) throw new Error('Materials fetch failed: ' + matErr.message);
+
+        const matMap = {};
+        (allMats || []).forEach(m => { matMap[m.id] = m.stock_qty; });
+
+        // ── Calculate new stock levels ────────────────────────────────────────
+        const qtyMap = {};  // item.id → item.qty
+        items.forEach(i => { qtyMap[i.id] = i.qty; });
+
+        const updates = {};   // material_id → newStock
+        const affectedMaterialIds = [];
+
+        for (const recipe of allRecipes) {
+            const itemQty = qtyMap[recipe.menu_id] || 1;
+            const current = matMap[recipe.material_id] ?? 0;
+            const deduct  = recipe.quantity * itemQty;
+            // Floor at 0 — prevents negative stock from concurrent orders
+            const newStock = Math.max(0, current - deduct);
+            updates[recipe.material_id] = newStock;
+            matMap[recipe.material_id]  = newStock;  // update local map for multi-item deductions
+            if (newStock <= 0) affectedMaterialIds.push(recipe.material_id);
+        }
+
+        // ── Batch 3: update all materials concurrently ───────────────────────
+        await Promise.all(
+            Object.entries(updates).map(([matId, newStock]) =>
+                client.from('raw_materials').update({ stock_qty: newStock }).eq('id', matId)
+            )
+        );
+
+        // ── Trigger platform stock-out sync if any material hit zero ─────────
+        if (affectedMaterialIds.length > 0) {
+            await syncStockOutToPlatforms([...new Set(affectedMaterialIds)]);
+        }
+
+        return { success: true };
+
+    } catch (e) {
+        console.error('[deductInventory] Failed:', e.message);
+        // Non-fatal to checkout — log and continue rather than blocking the order
+        return { success: false, error: e.message };
+    }
+}
+
+// Find which menu items are now SOLD_OUT and push to all 3 platforms
+async function syncStockOutToPlatforms(materialIds) {
+    const { data: affectedMenuItems } = await client
+        .from('recipes').select('menu_id').in('material_id', materialIds);
+    if (!affectedMenuItems?.length) return;
+
+    const menuIds = [...new Set(affectedMenuItems.map(r => r.menu_id))];
+    const { data: menuItems } = await client
+        .from('master_menu').select('*').in('id', menuIds);
+    if (!menuItems?.length) return;
+
+    const platforms = ['GRAB', 'GOFOOD', 'SHOPEE'];
+    const platformItemKey = { GRAB: 'platform_item_id_grab', GOFOOD: 'platform_item_id_gofood', SHOPEE: 'platform_item_id_shopee' };
+
+    for (const platform of platforms) {
+        const key   = platformItemKey[platform];
+        const items = menuItems
+            .filter(m => m[key])  // only sync items that have platform IDs mapped
+            .map(m => ({ platformItemId: m[key], available: false }));
+
+        if (items.length) {
+            const result = await callBridge('update_availability', platform, { items });
+            console.log(`[Stock-Out] ${platform} sync: ${result.success ? '✅' : '⚠️ fallback local'}`);
+        }
+    }
+}
+
+// ─── PENDING ORDERS QUEUE ────────────────────────────────────────────────────
+// On init: loads existing PENDING orders from DB (catches orders missed while tab was closed)
+// Realtime: adds new orders as they arrive via webhook
+// Each card has its own countdown timer — auto-rejects at 0
+
+let pendingOrders  = {};  // { orderId: { order, timeLeft, intervalId } }
+
+async function loadPendingOrders() {
+    if (!client) return;
+
+    // Fetch all orders currently in PENDING state
+    const { data } = await client.from('orders')
+        .select('*')
+        .eq('status', 'PENDING')
+        .in('source', ['GRAB','GOFOOD','SHOPEE'])
+        .order('created_at', { ascending: true });
+
+    if (!data?.length) { updatePendingQueueUI(); return; }
+
+    for (const order of data) {
+        // Calculate remaining time from when order was created
+        // GrabFood/GoFood cancel after ~3 minutes of no response
+        const ageSeconds = Math.floor((Date.now() - new Date(order.created_at).getTime()) / 1000);
+        const timeLeft   = Math.max(0, ACCEPT_TIMEOUT_SEC - ageSeconds);
+        addToPendingQueue(order, timeLeft);
+    }
+}
+
+function addToPendingQueue(order, timeLeft = ACCEPT_TIMEOUT_SEC) {
+    if (pendingOrders[order.id]) return; // already tracked
+
+    const entry = { order, timeLeft, intervalId: null };
+    pendingOrders[order.id] = entry;
+
+    // Start per-card countdown
+    entry.intervalId = setInterval(() => {
+        entry.timeLeft--;
+        updatePendingCard(order.id);
+        if (entry.timeLeft <= 0) {
+            clearInterval(entry.intervalId);
+            autoRejectPendingOrder(order.id);
+        }
+    }, 1000);
+
+    updatePendingQueueUI();
+}
+
+function removeFromPendingQueue(orderId) {
+    if (pendingOrders[orderId]) {
+        clearInterval(pendingOrders[orderId].intervalId);
+        delete pendingOrders[orderId];
+    }
+    updatePendingQueueUI();
+}
+
+function updatePendingQueueUI() {
+    const wrap  = document.getElementById('pending-queue-wrap');
+    const queue = document.getElementById('pending-queue');
+    const count = Object.keys(pendingOrders).length;
+
+    document.getElementById('pending-count').innerText = count;
+    wrap.classList.toggle('d-none', count === 0);
+    if (count === 0) { queue.innerHTML = ''; return; }
+
+    // Rebuild cards (only add missing ones to avoid flicker)
+    Object.values(pendingOrders).forEach(({ order, timeLeft }) => {
+        if (!document.getElementById(`pcard-${order.id}`)) {
+            queue.insertAdjacentHTML('beforeend', buildPendingCard(order, timeLeft));
+        }
+    });
+
+    // Remove cards for orders no longer in queue
+    queue.querySelectorAll('[id^="pcard-"]').forEach(el => {
+        const id = el.id.replace('pcard-', '');
+        if (!pendingOrders[id]) el.remove();
+    });
+}
+
+function buildPendingCard(order, timeLeft) {
+    let items = [];
+    try { items = typeof order.items === 'string' ? JSON.parse(order.items) : (order.items || []); } catch {}
+    const colors = { GOFOOD:'#00B14F', GRAB:'#00AED6', SHOPEE:'#EE4D2D' };
+    const color  = colors[order.source] || '#999';
+    const urgent = timeLeft <= 20;
+
+    return `
+    <div class="pending-card ${urgent ? 'urgent' : ''}" id="pcard-${order.id}">
+        <div class="d-flex justify-content-between align-items-start mb-1">
+            <span class="badge px-2" style="background:${color};font-size:11px;">${order.source}</span>
+            <span class="pending-mini-timer ${urgent ? 'text-danger' : 'text-warning'}"
+                  id="ptimer-${order.id}">${timeLeft}s</span>
+        </div>
+        <div class="small text-muted mb-1">#${(order.platform_order_id || order.id).slice(-8)}</div>
+        <div class="small mb-2">${items.slice(0,2).map(i => `${i.quantity}× ${i.name}`).join(', ')}${items.length > 2 ? ` +${items.length-2} more` : ''}</div>
+        <div class="fw-bold text-primary mb-2">Rp ${(order.total_amount||0).toLocaleString()}</div>
+        <div class="d-flex gap-1">
+            <button class="btn btn-success btn-sm flex-grow-1 py-1"
+                    onclick="acceptPendingOrder('${order.id}')">✓ Accept</button>
+            <button class="btn btn-danger btn-sm py-1 px-2"
+                    onclick="rejectPendingOrder('${order.id}')">✕</button>
+        </div>
+    </div>`;
+}
+
+function updatePendingCard(orderId) {
+    const entry   = pendingOrders[orderId];
+    if (!entry) return;
+    const timerEl = document.getElementById(`ptimer-${orderId}`);
+    const card    = document.getElementById(`pcard-${orderId}`);
+    if (!timerEl || !card) return;
+    timerEl.innerText = `${entry.timeLeft}s`;
+    const urgent = entry.timeLeft <= 20;
+    timerEl.className = `pending-mini-timer ${urgent ? 'text-danger' : 'text-warning'}`;
+    card.classList.toggle('urgent', urgent);
+}
+
+async function acceptPendingOrder(orderId) {
+    const entry = pendingOrders[orderId];
+    if (!entry) return;
+    const order = entry.order;
+    removeFromPendingQueue(orderId);
+
+    // Reuse existing accept flow (same as modal accept)
+    currentIncomingOrder = order;
+    await acceptIncomingOrder();
+    currentIncomingOrder = null;
+}
+
+async function rejectPendingOrder(orderId) {
+    const entry = pendingOrders[orderId];
+    if (!entry) return;
+    removeFromPendingQueue(orderId);
+    currentIncomingOrder = entry.order;
+    await rejectIncomingOrder('MERCHANT_REJECT');
+    currentIncomingOrder = null;
+}
+
+async function autoRejectPendingOrder(orderId) {
+    const entry = pendingOrders[orderId];
+    if (!entry) return;
+    console.log(`⏰ Auto-rejecting pending order: ${orderId}`);
+    removeFromPendingQueue(orderId);
+
+    // If this order's modal is currently open, stop the ring timer too —
+    // otherwise autoRejectOrder() fires seconds later and calls rejectIncomingOrder
+    // a second time on an already-null currentIncomingOrder.
+    if (currentIncomingOrder?.id === orderId) {
+        stopTimer();
+    }
+
+    currentIncomingOrder = entry.order;
+    await rejectIncomingOrder('TIMEOUT');
+    currentIncomingOrder = null;
+}
+
+let realtimeChannel   = null;
+let realtimeRetryTimer = null;
+
+function startOrderListener() {
+    if (!client) return;
+
+    // Load existing PENDING orders first (catches orders from before this session)
+    loadPendingOrders();
+
+    subscribeToOrders();
+}
+
+function subscribeToOrders() {
+    // Remove stale channel safely before creating a new one
+    if (realtimeChannel) {
+        try { client.removeChannel(realtimeChannel); } catch(e) {}
+        realtimeChannel = null;
+    }
+
+    // Single event:'*' handler — matches KDS pattern which is confirmed working.
+    // Splitting INSERT and UPDATE into two .on() calls is unreliable in Supabase JS v2;
+    // only the last registered handler fires. Use '*' and branch on eventType instead.
+    realtimeChannel = client.channel('pos-orders')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, payload => {
+            const order     = payload.new;
+            const eventType = payload.eventType;
+
+            if (eventType === 'INSERT') {
+                if (['GOFOOD', 'GRAB', 'SHOPEE'].includes(order.source) && order.status === 'PENDING') {
+                    addToPendingQueue(order);
+                    showIncomingOrder(order);
+                }
+            } else if (eventType === 'UPDATE') {
+                if (order.status !== 'PENDING') {
+                    removeFromPendingQueue(order.id);
+                }
+            }
+        })
+        .subscribe(status => {
+            console.log('[Realtime] POS channel status:', status);
+            if (status === 'SUBSCRIBED') {
+                setbadge('success', '● Live');
+                if (realtimeRetryTimer) {
+                    clearTimeout(realtimeRetryTimer);
+                    realtimeRetryTimer = null;
+                }
+            } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+                setbadge('warning', '⚠ Reconnecting');
+                console.warn('[Realtime] Channel', status, '— retrying in 5s');
+                if (!realtimeRetryTimer) {
+                    realtimeRetryTimer = setTimeout(() => {
+                        realtimeRetryTimer = null;
+                        subscribeToOrders();
+                        loadPendingOrders();
+                    }, 5000);
+                }
+            }
+        });
+}
+
+
+function showIncomingOrder(order) {
+    // Guard: if the acceptance modal is already open for another order,
+    // don't overwrite currentIncomingOrder — the cashier is mid-decision.
+    // The new order is already in the pending queue with its own countdown.
+    if (currentIncomingOrder) {
+        console.log('[Order] Modal busy with', currentIncomingOrder.id, '— queuing', order.id);
+        return;
+    }
+    currentIncomingOrder = order;
+
+    let items = [];
+    try { items = typeof order.items === 'string' ? JSON.parse(order.items) : (order.items || []); }
+    catch { items = []; }
+
+    const estPrep = order.estimated_prep_minutes || calcPrepTimeFromItems(items);
+
+    const colors = { GOFOOD: '#00B14F', GRAB: '#00AED6', SHOPEE: '#EE4D2D' };
+    const color  = colors[order.source] || '#6c757d';
+
+    document.getElementById('incoming-order-body').innerHTML = `
+        <div class="text-center mb-3">
+            <span class="badge fs-6 px-3 py-2" style="background:${color};">${order.source}</span>
+            <div class="text-muted mt-1 small">Order #${order.platform_order_id || order.id}</div>
+            <div class="text-primary fw-semibold">~${estPrep} min prep time</div>
+        </div>
+        <ul class="list-group mb-3">
+            ${items.map(i => `
+                <li class="list-group-item d-flex justify-content-between py-2">
+                    <span><strong>${i.quantity}×</strong> ${i.name}</span>
+                    <span class="text-muted">Rp ${((i.price||0)*i.quantity).toLocaleString()}</span>
+                </li>`).join('')}
+        </ul>
+        <div class="d-flex justify-content-between fw-bold fs-5 border-top pt-2">
+            <span>Total</span>
+            <span>Rp ${(order.total_amount||0).toLocaleString()}</span>
+        </div>
+        ${order.notes ? `<div class="alert alert-warning mt-2 py-2 mb-0 small">📝 ${order.notes}</div>` : ''}
+    `;
+
+    // Play notification sound
+    new Audio('https://assets.mixkit.co/active_storage/sfx/2869/2869-preview.mp3')
+        .play().catch(() => {});
+
+    incomingModal.show();
+    startAcceptanceTimer(estPrep);
+}
+
+function calcPrepTimeFromItems(items) {
+    if (!items?.length) return 15;
+    // Look up in loaded products array for prep_time_minutes
+    const times = items.map(i => {
+        const p = products.find(p => p.name === i.name);
+        return p ? (p.prep_time_minutes || 10) : 10;
+    });
+    const totalQty = items.reduce((s, i) => s + (i.quantity || 1), 0);
+    return Math.max(...times) + Math.floor(totalQty / 4) * 2;
+}
+
+function startAcceptanceTimer(prepMins) {
+    clearInterval(acceptTimerInterval);
+    acceptTimerLeft = ACCEPT_TIMEOUT_SEC;
+
+    const circle     = document.getElementById('timer-circle');
+    const timerText  = document.getElementById('timer-text');
+    const fullDash   = 213.6; // 2 * π * r (r=34)
+
+    function tick() {
+        timerText.innerText = acceptTimerLeft;
+        const pct    = acceptTimerLeft / ACCEPT_TIMEOUT_SEC;
+        circle.style.strokeDashoffset = fullDash * (1 - pct);
+
+        // Color transitions: green → yellow → red
+        if      (acceptTimerLeft > 45) circle.style.stroke = '#28a745';
+        else if (acceptTimerLeft > 20) circle.style.stroke = '#ffc107';
+        else                           circle.style.stroke = '#dc3545';
+
+        timerText.className = acceptTimerLeft <= 15 ? 'urgent' : '';
+
+        if (acceptTimerLeft <= 0) {
+            clearInterval(acceptTimerInterval);
+            autoRejectOrder();
+        }
+        acceptTimerLeft--;
+    }
+
+    tick();
+    acceptTimerInterval = setInterval(tick, 1000);
+}
+
+function stopTimer() { clearInterval(acceptTimerInterval); }
+
+async function acceptIncomingOrder() {
+    if (!currentIncomingOrder) return;
+    stopTimer();
+
+    const items    = typeof currentIncomingOrder.items === 'string'
+        ? JSON.parse(currentIncomingOrder.items) : (currentIncomingOrder.items || []);
+    const prepMins = calcPrepTimeFromItems(items);
+
+    // 1. Call platform API FIRST — this is the customer-facing action
+    // orderType needed by GoFood: 'delivery' (default) or 'pickup' (gofood_pickup orders)
+    // service_type is stored on the order row when the webhook was received
+    const platformResult = await callBridge('accept_order', currentIncomingOrder.source, {
+        platformOrderId: currentIncomingOrder.platform_order_id || currentIncomingOrder.id,
+        prepMinutes:     prepMins,
+        orderType:       currentIncomingOrder.service_type || 'delivery'
+    });
+
+    if (!platformResult.success && !platformResult.fallbackToLocal) {
+        alert('Failed to notify platform. Please retry.');
+        return;
+    }
+
+    // 2. Update Supabase after platform accepts
+    // Resolve each order item to a master_menu.id using platform_item_id first,
+    // falling back to name match only if platform_item_id is absent.
+    // This prevents inventory deduction failing silently when item names change.
+    const source = currentIncomingOrder.source;
+    const platformIdCol = {
+        GOFOOD: 'platform_item_id_gofood',
+        GRAB:   'platform_item_id_grab',
+        SHOPEE: 'platform_item_id_shopee'
+    }[source];
+
+    const resolveMenuId = async (item) => {
+        // Primary: match by platform item ID stored on the order item
+        if (item.platform_item_id && platformIdCol) {
+            const { data } = await client.from('master_menu')
+                .select('id').eq(platformIdCol, item.platform_item_id).single();
+            if (data) return data.id;
+        }
+        // Fallback: match by name (covers orders before this fix was deployed,
+        // or platforms where item ID was not captured)
+        const { data } = await client.from('master_menu')
+            .select('id').eq('name', item.name).single();
+        return data?.id || null;
+    };
+
+    const cartLike = [];
+    for (const item of items) {
+        const menuId = await resolveMenuId(item);
+        if (menuId) cartLike.push({ id: menuId, qty: item.quantity || 1 });
+    }
+    const cogs = await calcCOGS(cartLike);
+
+    await client.from('orders').update({
+        status:                 'PREPARING',
+        estimated_prep_minutes: prepMins,
+        accepted_at:            new Date().toISOString(),
+        cogs_amount:            cogs
+    }).eq('id', currentIncomingOrder.id);
+
+    // 3. Deduct inventory for accepted platform order
+    for (const item of cartLike) {
+        await deductInventory([item]);
+    }
+
+    incomingModal.hide();
+    currentIncomingOrder = null;
+}
+
+async function rejectIncomingOrder(reason) {
+    if (!currentIncomingOrder) return;
+    stopTimer();
+
+    // 1. Update Supabase first (removes from KDS immediately)
+    await client.from('orders').update({
+        status:       'CANCELLED',
+        cancelled_at: new Date().toISOString()
+    }).eq('id', currentIncomingOrder.id);
+
+    // 2. Notify platform (best effort — don't block if this fails)
+    callBridge('reject_order', currentIncomingOrder.source, {
+        platformOrderId: currentIncomingOrder.platform_order_id || currentIncomingOrder.id,
+        reason:          reason || 'MERCHANT_REJECT',
+        orderType:       currentIncomingOrder.service_type || 'delivery'
+    }).catch(e => console.warn('Platform reject notification failed:', e));
+
+    incomingModal.hide();
+    currentIncomingOrder = null;
+}
+
+// Auto-reject when timer expires — same flow as manual reject
+async function autoRejectOrder() {
+    if (!currentIncomingOrder) return;
+    console.log('⏰ Auto-rejecting order due to timeout:', currentIncomingOrder.id);
+
+    // Remove from pending queue too — the card countdown must not fire a second
+    // rejection for the same order after the ring timer already handled it.
+    removeFromPendingQueue(currentIncomingOrder.id);
+
+    await rejectIncomingOrder('TIMEOUT');
+}
+
+// ─── INVENTORY TAB ────────────────────────────────────────────────────────────
+async function loadInventory() {
+    if (!client) return;
+    const canEdit = currentUser && ['OWNER','MANAGER'].includes(currentUser.role);
+    const { data, error } = await client.from('raw_materials').select('*').order('name');
+    const tbody = document.getElementById('inventory-body');
+    if (error || !data?.length) {
+        tbody.innerHTML = error
+            ? `<tr><td colspan="8" class="text-danger">${error.message}</td></tr>`
+            : '<tr><td colspan="8" class="text-center text-muted">No raw materials found. Add them in Supabase.</td></tr>';
+        return;
+    }
+    tbody.innerHTML = data.map(m => {
+        const low = m.stock_qty < m.min_stock;
+        const statusClass = m.stock_qty <= 0 ? 'table-danger' : low ? 'table-warning' : '';
+        return `<tr class="${statusClass}" id="inv-row-${m.id}">
+            <td class="fw-semibold">${m.name}</td>
+            <td class="${m.stock_qty <= 0 ? 'text-danger fw-bold' : ''}" id="inv-qty-${m.id}">
+                ${m.stock_qty}
+            </td>
+            <td>${m.unit}</td>
+            <td>${m.min_stock}</td>
+            <td>
+                ${canEdit ? `
+                <div class="input-group input-group-sm" style="width:130px;">
+                    <span class="input-group-text py-0 px-1 small">Rp</span>
+                    <input type="number" class="form-control form-control-sm" id="cost-${m.id}"
+                           value="${m.unit_cost || 0}" min="0" step="100"
+                           title="Cost per ${m.unit}">
+                </div>` : `<span class="text-muted small">Rp ${(m.unit_cost||0).toLocaleString()}</span>`}
+            </td>
+            <td>
+                <span class="badge ${m.stock_qty <= 0 ? 'bg-danger' : low ? 'bg-warning text-dark' : 'bg-success'}">
+                    ${m.stock_qty <= 0 ? '🚫 OUT' : low ? '⚠ LOW' : '✓ OK'}
+                </span>
+            </td>
+            <td>
+                ${canEdit ? `
+                <div class="input-group input-group-sm" style="width:150px;">
+                    <input type="number" class="form-control form-control-sm" id="restock-${m.id}"
+                           min="0" step="0.1" placeholder="Add qty"
+                           title="Enter quantity received from supplier">
+                    <button class="btn btn-sm btn-success py-0 px-2"
+                            onclick="restockMaterial('${m.id}','${m.name}','${m.stock_qty}','${m.unit}')">
+                        +
+                    </button>
+                </div>` : `<span class="text-muted small">—</span>`}
+            </td>
+            <td>
+                ${canEdit
+                    ? `<button class="btn btn-sm btn-outline-primary py-0 px-2" onclick="saveUnitCost('${m.id}')">💾</button>`
+                    : `<span class="text-muted small">View only</span>`}
+            </td>
+        </tr>`;
+    }).join('');
+
+    loadRestockHistory();
+}
+
+async function saveNewMaterial() {
+    if (!currentUser || !['OWNER','MANAGER'].includes(currentUser.role)) { alert('Access denied.'); return; }
+    const name    = document.getElementById('new-mat-name').value.trim();
+    const unit    = document.getElementById('new-mat-unit').value.trim();
+    const stock   = parseFloat(document.getElementById('new-mat-stock').value) || 0;
+    const minStock= parseFloat(document.getElementById('new-mat-min').value)   || 0;
+    const cost    = parseFloat(document.getElementById('new-mat-cost').value)  || 0;
+    const errEl   = document.getElementById('add-mat-error');
+
+    errEl.classList.add('d-none');
+    if (!name) { errEl.textContent = 'Name is required.'; errEl.classList.remove('d-none'); return; }
+    if (!unit) { errEl.textContent = 'Unit is required (e.g. kg, liter, pcs).'; errEl.classList.remove('d-none'); return; }
+
+    const newId = 'rm_' + Date.now();
+    const { error } = await client.from('raw_materials').insert([{
+        id: newId, name, unit,
+        stock_qty: stock, min_stock: minStock, unit_cost: cost
+    }]);
+
+    if (error) { errEl.textContent = 'Save failed: ' + error.message; errEl.classList.remove('d-none'); return; }
+
+    // Reset form
+    ['new-mat-name','new-mat-unit'].forEach(id => document.getElementById(id).value = '');
+    ['new-mat-stock','new-mat-cost'].forEach(id => document.getElementById(id).value = '0');
+    document.getElementById('new-mat-min').value = '1';
+    document.getElementById('add-material-form').classList.add('d-none');
+    document.getElementById('btn-show-add-material').classList.remove('d-none');
+    await loadInventory();
+    // Refresh material cache for recipe sub-tab
+    allMaterials = [];
+}
+
+async function saveUnitCost(id) {
+    const input = document.getElementById(`cost-${id}`);
+    const cost  = parseFloat(input.value);
+    if (isNaN(cost) || cost < 0) { alert('Invalid cost value.'); return; }
+    const { error } = await client.from('raw_materials').update({ unit_cost: cost }).eq('id', id);
+    if (error) { alert('Save failed: ' + error.message); return; }
+    input.style.borderColor = '#198754';
+    setTimeout(() => input.style.borderColor = '', 1500);
+}
+
+// ─── RESTOCK ─────────────────────────────────────────────────────────────────
+// Flow: validate → log → update DB → check reactivation → sync all 3 platforms
+async function restockMaterial(materialId, materialName, currentStock, unit) {
+    if (!currentUser) return;
+    const input   = document.getElementById(`restock-${materialId}`);
+    const addQty  = parseFloat(input.value);
+
+    if (!addQty || addQty <= 0) {
+        alert('Please enter a quantity greater than 0.');
+        input.focus(); return;
+    }
+
+    const stockBefore = parseFloat(currentStock);
+    const stockAfter  = Math.round((stockBefore + addQty) * 1000) / 1000;
+    const banner      = document.getElementById('restock-sync-banner');
+
+    // Optimistic UI update
+    input.value = '';
+    input.disabled = true;
+    banner.className = 'alert alert-info mb-3';
+    banner.innerHTML = `⏳ Restocking <strong>${materialName}</strong> (+${addQty} ${unit})... syncing to platforms`;
+    banner.classList.remove('d-none');
+
+    // 1. Update stock in DB
+    const { error: stockErr } = await client.from('raw_materials')
+        .update({ stock_qty: stockAfter }).eq('id', materialId);
+
+    if (stockErr) {
+        banner.className = 'alert alert-danger mb-3';
+        banner.innerHTML = `❌ Restock failed: ${stockErr.message}`;
+        input.disabled = false; return;
+    }
+
+    // 2. Write to restock log (audit trail)
+    await client.from('restock_log').insert([{
+        material_id:   materialId,
+        material_name: materialName,
+        qty_added:     addQty,
+        stock_before:  stockBefore,
+        stock_after:   stockAfter,
+        performed_by:  currentUser?.name || 'Unknown'
+    }]);
+
+    // 3. Check if any SOLD_OUT menu items can now be reactivated
+    //    (all their ingredients are above 0 again)
+    const { data: reactivated } = await client
+        .rpc('check_and_reactivate_menu_items', { p_material_ids: [materialId] });
+
+    // 4. Sync availability to all 3 platforms for reactivated items
+    const syncResults = [];
+    if (reactivated?.length > 0) {
+        for (const item of reactivated) {
+            const { data: menuItem } = await client
+                .from('master_menu').select('*').eq('id', item.reactivated_id).single();
+            if (menuItem) {
+                const result = await syncItemAvailabilityAllPlatforms(menuItem, true);
+                syncResults.push({ name: item.reactivated_name, ...result });
+            }
+        }
+    }
+
+    // 5. Reload inventory UI
+    loadInventory();
+    loadProducts(); // refresh POS grid in case items became available
+
+    // 6. Show result banner
+    let bannerHtml = `✅ <strong>${materialName}</strong> restocked: ${stockBefore} → ${stockAfter} ${unit}.`;
+    if (reactivated?.length > 0) {
+        bannerHtml += `<br>🟢 Reactivated: <strong>${reactivated.map(r => r.reactivated_name).join(', ')}</strong>`;
+        syncResults.forEach(r => {
+            bannerHtml += `<br>&nbsp;&nbsp;&nbsp;↳ Platform sync — 
+                Grab: ${r.grab ? '✅' : '⚠️'} | 
+                GoFood: ${r.gofood ? '✅' : '⚠️'} | 
+                Shopee: ${r.shopee ? '✅' : '⚠️'}`;
+        });
+    }
+    banner.className = 'alert alert-success mb-3';
+    banner.innerHTML = bannerHtml;
+    input.disabled = false;
+}
+
+// ─── PLATFORM AVAILABILITY SYNC (the critical function) ──────────────────────
+// Each platform has a completely different structure for availability updates.
+// This function handles all three in parallel and returns per-platform results.
+//
+// GrabFood  : batch PUT → array of {entityType, entityID, available (boolean)}
+// GoFood    : per-item PATCH → {is_available: boolean}  (Promise.allSettled)
+// ShopeeFood: batch POST → array of {item_id, status: 'online'|'offline'}
+//
+// The bridge already handles these differences internally, but we call
+// update_availability once per platform with the correct payload shape.
+async function syncItemAvailabilityAllPlatforms(menuItem, available) {
+    const results = { grab: false, gofood: false, shopee: false };
+    const platforms = [
+        { key: 'grab',   platformKey: 'platform_item_id_grab',    platform: 'GRAB'    },
+        { key: 'gofood', platformKey: 'platform_item_id_gofood',  platform: 'GOFOOD'  },
+        { key: 'shopee', platformKey: 'platform_item_id_shopee',  platform: 'SHOPEE'  }
+    ];
+
+    await Promise.allSettled(platforms.map(async ({ key, platformKey, platform }) => {
+        const platformItemId = menuItem[platformKey];
+        if (!platformItemId) {
+            console.log(`[Sync] ${platform}: no platform ID mapped for "${menuItem.name}" — skipping`);
+            return;
+        }
+
+        try {
+            // Items array — bridge normalises per-platform structure internally
+            const result = await callBridge('update_availability', platform, {
+                items: [{ platformItemId, available }]
+            });
+            results[key] = result.success;
+
+            // Log the sync outcome for debugging
+            await client.from('platform_sync_log').insert([{
+                platform,
+                menu_item_id:     menuItem.id,
+                menu_item_name:   menuItem.name,
+                platform_item_id: platformItemId,
+                action:           available ? 'RESTOCK' : 'STOCK_OUT',
+                available,
+                success:          result.success,
+                error_message:    result.success ? null : (result.error || null)
+            }]);
+        } catch (e) {
+            console.error(`[Sync] ${platform} failed for "${menuItem.name}":`, e.message);
+            results[key] = false;
+        }
+    }));
+
+    return results;
+}
+
+async function loadRestockHistory() {
+    if (!client) return;
+    const { data } = await client.from('restock_log')
+        .select('*').order('created_at', { ascending: false }).limit(10);
+    const tbody = document.getElementById('restock-history-body');
+    if (!data?.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-2">No restock history yet.</td></tr>';
+        return;
+    }
+    tbody.innerHTML = data.map(r => `<tr>
+        <td>${r.material_name}</td>
+        <td class="text-success fw-semibold">+${r.qty_added}</td>
+        <td class="text-muted">${r.stock_before}</td>
+        <td>${r.stock_after}</td>
+        <td>${r.performed_by || '—'}</td>
+        <td class="text-muted small">${new Date(r.created_at).toLocaleString('id-ID')}</td>
+    </tr>`).join('');
+}
+
+// ─── MENU MANAGER ─────────────────────────────────────────────────────────────
+const STATIONS = ['General', 'Hot', 'Cold', 'Drinks', 'Grill', 'Fryer', 'Salad'];
+let allMenuItems     = [];   // cached for recipe + platform ID sub-tabs
+let allMaterials     = [];   // cached for recipe ingredient dropdown
+let selectedRecipeMenuId = null;
+
+function menuSubTab(tab) {
+    ['items','recipes','platforms'].forEach(t => {
+        document.getElementById(`msub-${t}`).classList.toggle('d-none', t !== tab);
+        document.getElementById(`msub-${t}-btn`).classList.toggle('active', t === tab);
+    });
+    if (tab === 'recipes')   loadRecipeSubTab();
+    if (tab === 'platforms') loadPlatformIds();
+}
+
+async function loadMenuManager() {
+    if (!client) return;
+    const { data, error } = await client.from('master_menu').select('*').order('name');
+    const tbody = document.getElementById('menu-manager-body');
+    if (error || !data?.length) {
+        tbody.innerHTML = `<tr><td colspan="6" class="text-muted text-center">${error?.message || 'No items.'}</td></tr>`;
+        return;
+    }
+    allMenuItems = data;
+    tbody.innerHTML = data.map(m => `
+        <tr>
+            <td><input type="text"   class="form-control form-control-sm" id="name-${m.id}"   value="${m.name.replace(/"/g,'&quot;')}"></td>
+            <td><input type="number" class="form-control form-control-sm" id="price-${m.id}"  value="${m.base_price}" min="0"></td>
+            <td><input type="number" class="form-control form-control-sm" id="prep-${m.id}"   value="${m.prep_time_minutes || 10}" min="1" max="120"></td>
+            <td>
+                <select class="form-select form-select-sm" id="station-${m.id}">
+                    ${STATIONS.map(s => `<option ${m.station===s?'selected':''}>${s}</option>`).join('')}
+                </select>
+            </td>
+            <td>
+                <select class="form-select form-select-sm" id="status-${m.id}">
+                    <option value="ACTIVE"   ${m.stock_status==='ACTIVE'  ?'selected':''}>Active</option>
+                    <option value="SOLD_OUT" ${m.stock_status==='SOLD_OUT'?'selected':''}>Sold Out</option>
+                </select>
+            </td>
+            <td>
+                <button class="btn btn-sm btn-primary" onclick="saveMenu('${m.id}')">Save</button>
+            </td>
+        </tr>
+    `).join('');
+}
+
+async function saveNewMenuItem() {
+    if (!currentUser || !['OWNER','MANAGER'].includes(currentUser.role)) { alert('Access denied.'); return; }
+    const name    = document.getElementById('new-menu-name').value.trim();
+    const price   = parseFloat(document.getElementById('new-menu-price').value);
+    const prep    = parseInt(document.getElementById('new-menu-prep').value) || 10;
+    const station = document.getElementById('new-menu-station').value;
+    const status  = document.getElementById('new-menu-status').value;
+    const errEl   = document.getElementById('add-menu-error');
+
+    errEl.classList.add('d-none');
+    if (!name)        { errEl.textContent = 'Name is required.';           errEl.classList.remove('d-none'); return; }
+    if (isNaN(price) || price < 0) { errEl.textContent = 'Enter a valid price.'; errEl.classList.remove('d-none'); return; }
+
+    const newId = 'mm_' + Date.now();
+    const { error } = await client.from('master_menu').insert([{
+        id: newId, name, base_price: price,
+        prep_time_minutes: prep, station,
+        stock_status: status
+    }]);
+
+    if (error) { errEl.textContent = 'Save failed: ' + error.message; errEl.classList.remove('d-none'); return; }
+
+    // Reset form and reload
+    ['new-menu-name','new-menu-price'].forEach(id => document.getElementById(id).value = '');
+    document.getElementById('new-menu-prep').value = '10';
+    document.getElementById('add-menu-form').classList.add('d-none');
+    document.getElementById('btn-show-add-menu').classList.remove('d-none');
+    await loadMenuManager();
+    await loadProducts();
+}
+
+async function saveMenu(id) {
+    const name    = document.getElementById(`name-${id}`).value.trim();
+    const price   = parseFloat(document.getElementById(`price-${id}`).value);
+    const prep    = parseInt(document.getElementById(`prep-${id}`).value);
+    const station = document.getElementById(`station-${id}`).value;
+    const status  = document.getElementById(`status-${id}`).value;
+    if (!name || isNaN(price)) { alert('Invalid name or price.'); return; }
+
+    // If manually setting to ACTIVE, also sync to platforms
+    const prevItem = allMenuItems.find(m => m.id === id);
+    const wasActive = prevItem?.stock_status === 'ACTIVE';
+    const nowActive = status === 'ACTIVE';
+
+    const { error } = await client.from('master_menu').update({
+        name, base_price: price, prep_time_minutes: prep, station, stock_status: status
+    }).eq('id', id);
+    if (error) { alert('Save failed: ' + error.message); return; }
+
+    // If status changed, sync to all platforms
+    if (prevItem && wasActive !== nowActive) {
+        const { data: fullItem } = await client.from('master_menu').select('*').eq('id', id).single();
+        if (fullItem) {
+            await syncItemAvailabilityAllPlatforms(fullItem, nowActive);
+        }
+    }
+
+    loadProducts();
+    loadMenuManager();
+}
+
+// ─── RECIPE EDITOR ────────────────────────────────────────────────────────────
+async function loadRecipeSubTab() {
+    // Load materials cache for ingredient dropdown
+    const { data: mats } = await client.from('raw_materials').select('*').order('name');
+    allMaterials = mats || [];
+
+    // Render menu item list
+    const list = document.getElementById('recipe-menu-list');
+    list.innerHTML = allMenuItems.map(m => `
+        <div class="user-select-item d-flex align-items-center justify-content-between"
+             id="recipe-pick-${m.id}"
+             onclick="selectRecipeItem('${m.id}','${m.name.replace(/'/g,'\\\'')}')" >
+            <span class="fw-semibold small">${m.name}</span>
+            <span class="badge ${m.stock_status === 'ACTIVE' ? 'bg-success' : 'bg-danger'} ms-1"
+                  style="font-size:10px;">${m.stock_status}</span>
+        </div>`).join('') || '<div class="text-muted small text-center py-2">No menu items.</div>';
+}
+
+async function selectRecipeItem(menuId, menuName) {
+    selectedRecipeMenuId = menuId;
+    document.querySelectorAll('[id^="recipe-pick-"]').forEach(el => el.classList.remove('selected'));
+    document.getElementById(`recipe-pick-${menuId}`)?.classList.add('selected');
+    document.getElementById('recipe-item-name').innerText = menuName;
+    document.getElementById('btn-add-ingredient').disabled = false;
+    await loadRecipeIngredients(menuId);
+}
+
+async function loadRecipeIngredients(menuId) {
+    const tbody = document.getElementById('recipe-ingredients-body');
+    tbody.innerHTML = '<tr><td colspan="4" class="text-muted text-center py-2">Loading...</td></tr>';
+
+    const { data, error } = await client
+        .from('recipes')
+        .select('id, quantity, material_id, raw_materials(id, name, unit)')
+        .eq('menu_id', menuId);
+
+    if (error) {
+        tbody.innerHTML = `<tr><td colspan="4" class="text-danger">${error.message}</td></tr>`;
+        return;
+    }
+    if (!data?.length) {
+        tbody.innerHTML = '<tr><td colspan="4" class="text-muted text-center py-2">No ingredients yet. Click "+ Add Ingredient".</td></tr>';
+        return;
+    }
+
+    const matOptions = allMaterials.map(m =>
+        `<option value="${m.id}" data-unit="${m.unit}">${m.name} (${m.unit})</option>`
+    ).join('');
+
+    tbody.innerHTML = data.map(r => `
+        <tr id="recipe-row-${r.id}">
+            <td>
+                <select class="form-select form-select-sm" id="rmat-${r.id}"
+                        onchange="updateRecipeUnit('${r.id}')">
+                    ${allMaterials.map(m =>
+                        `<option value="${m.id}" data-unit="${m.unit}" ${m.id === r.material_id ? 'selected' : ''}>
+                            ${m.name} (${m.unit})
+                        </option>`).join('')}
+                </select>
+            </td>
+            <td>
+                <input type="number" class="form-control form-control-sm" id="rqty-${r.id}"
+                       value="${r.quantity}" min="0.001" step="0.001">
+            </td>
+            <td class="text-muted small" id="runit-${r.id}">
+                ${r.raw_materials?.unit || ''}
+            </td>
+            <td>
+                <div class="d-flex gap-1">
+                    <button class="btn btn-sm btn-success py-0 px-2" onclick="saveRecipeRow('${r.id}','${menuId}')">💾</button>
+                    <button class="btn btn-sm btn-danger  py-0 px-2" onclick="deleteRecipeRow('${r.id}','${menuId}')">✕</button>
+                </div>
+            </td>
+        </tr>`).join('');
+}
+
+function updateRecipeUnit(recipeId) {
+    const sel  = document.getElementById(`rmat-${recipeId}`);
+    const unit = sel.options[sel.selectedIndex]?.dataset?.unit || '';
+    document.getElementById(`runit-${recipeId}`).innerText = unit;
+}
+
+async function addRecipeRow() {
+    if (!selectedRecipeMenuId || !allMaterials.length) return;
+    const tbody = document.getElementById('recipe-ingredients-body');
+
+    // Remove "no ingredients" placeholder if present
+    if (tbody.querySelector('td[colspan]')) tbody.innerHTML = '';
+
+    const tempId = 'new-' + Date.now();
+    const row = document.createElement('tr');
+    row.id = `recipe-row-${tempId}`;
+    row.innerHTML = `
+        <td>
+            <select class="form-select form-select-sm" id="rmat-${tempId}"
+                    onchange="updateRecipeUnit('${tempId}')">
+                ${allMaterials.map(m =>
+                    `<option value="${m.id}" data-unit="${m.unit}">${m.name} (${m.unit})</option>`
+                ).join('')}
+            </select>
+        </td>
+        <td>
+            <input type="number" class="form-control form-control-sm" id="rqty-${tempId}"
+                   value="1" min="0.001" step="0.001">
+        </td>
+        <td class="text-muted small" id="runit-${tempId}">
+            ${allMaterials[0]?.unit || ''}
+        </td>
+        <td>
+            <div class="d-flex gap-1">
+                <button class="btn btn-sm btn-success py-0 px-2"
+                        onclick="saveRecipeRow('${tempId}','${selectedRecipeMenuId}')">💾</button>
+                <button class="btn btn-sm btn-danger py-0 px-2"
+                        onclick="this.closest('tr').remove()">✕</button>
+            </div>
+        </td>`;
+    tbody.appendChild(row);
+}
+
+async function saveRecipeRow(rowId, menuId) {
+    const matSel  = document.getElementById(`rmat-${rowId}`);
+    const qty     = parseFloat(document.getElementById(`rqty-${rowId}`).value);
+    const matId   = matSel.value;
+
+    if (!matId || isNaN(qty) || qty <= 0) { alert('Select a material and enter a valid quantity.'); return; }
+
+    const isNew = rowId.startsWith('new-');
+
+    if (isNew) {
+        // Do NOT include id — let the DB generate it via DEFAULT gen_random_uuid().
+        // If the same (menu_id, material_id) already exists, the onConflict clause
+        // updates quantity only, without touching the primary key.
+        // Passing id here caused Supabase to include it in the DO UPDATE SET clause,
+        // which triggered a recipes_pkey violation when the row already existed.
+        const { error } = await client.from('recipes').upsert([{
+            menu_id:     menuId,
+            material_id: matId,
+            quantity:    qty
+        }], { onConflict: 'menu_id,material_id' });
+        if (error) { alert('Save failed: ' + error.message); return; }
+    } else {
+        const { error } = await client.from('recipes').update({
+            material_id: matId, quantity: qty
+        }).eq('id', rowId);
+        if (error) { alert('Save failed: ' + error.message); return; }
+    }
+
+    // Reload to get fresh data + real row IDs
+    await loadRecipeIngredients(menuId);
+}
+
+async function deleteRecipeRow(recipeId, menuId) {
+    if (!confirm('Remove this ingredient from the recipe?')) return;
+    const { error } = await client.from('recipes').delete().eq('id', recipeId);
+    if (error) { alert('Delete failed: ' + error.message); return; }
+    await loadRecipeIngredients(menuId);
+}
+
+// ─── PLATFORM IDs ─────────────────────────────────────────────────────────────
+async function loadPlatformIds() {
+    if (!allMenuItems.length) {
+        const { data } = await client.from('master_menu').select('*').order('name');
+        allMenuItems = data || [];
+    }
+    const tbody = document.getElementById('platform-ids-body');
+    tbody.innerHTML = allMenuItems.map(m => `
+        <tr>
+            <td class="fw-semibold">${m.name}
+                <br><span class="badge ${m.stock_status === 'ACTIVE' ? 'bg-success' : 'bg-danger'}"
+                          style="font-size:10px;">${m.stock_status}</span>
+            </td>
+            <td>
+                <input type="text" class="form-control form-control-sm font-monospace"
+                       id="pid-grab-${m.id}" placeholder="e.g. item_abc123"
+                       value="${m.platform_item_id_grab || ''}">
+            </td>
+            <td>
+                <input type="text" class="form-control form-control-sm font-monospace"
+                       id="pid-gofood-${m.id}" placeholder="e.g. 987654"
+                       value="${m.platform_item_id_gofood || ''}">
+            </td>
+            <td>
+                <input type="text" class="form-control form-control-sm font-monospace"
+                       id="pid-shopee-${m.id}" placeholder="e.g. 1122334455"
+                       value="${m.platform_item_id_shopee || ''}">
+            </td>
+            <td>
+                <button class="btn btn-sm btn-primary" onclick="savePlatformIds('${m.id}')">💾 Save</button>
+            </td>
+        </tr>`).join('');
+}
+
+async function savePlatformIds(menuId) {
+    const grab   = document.getElementById(`pid-grab-${menuId}`).value.trim();
+    const gofood = document.getElementById(`pid-gofood-${menuId}`).value.trim();
+    const shopee = document.getElementById(`pid-shopee-${menuId}`).value.trim();
+
+    const { error } = await client.from('master_menu').update({
+        platform_item_id_grab:   grab   || null,
+        platform_item_id_gofood: gofood || null,
+        platform_item_id_shopee: shopee || null
+    }).eq('id', menuId);
+
+    if (error) { alert('Save failed: ' + error.message); return; }
+
+    // Flash confirm
+    ['grab','gofood','shopee'].forEach(p => {
+        const el = document.getElementById(`pid-${p}-${menuId}`);
+        if (el) { el.style.borderColor = '#198754'; setTimeout(() => el.style.borderColor = '', 1500); }
+    });
+    // Update cache
+    const item = allMenuItems.find(m => m.id === menuId);
+    if (item) {
+        item.platform_item_id_grab   = grab   || null;
+        item.platform_item_id_gofood = gofood || null;
+        item.platform_item_id_shopee = shopee || null;
+    }
+}
+
+
+// ─── RECONCILIATION TAB ───────────────────────────────────────────────────────
+async function loadReconciliation() {
+    const dateFrom = document.getElementById('reconcile-date-from').value;
+    const dateTo   = document.getElementById('reconcile-date-to').value;
+    if (!dateFrom || !dateTo || !client) return;
+
+    const [dFrom, dTo] = dateFrom <= dateTo ? [dateFrom, dateTo] : [dateTo, dateFrom];
+
+    const tbody  = document.getElementById('reconcile-table-body');
+    const tfoot  = document.getElementById('reconcile-table-foot');
+    const alerts = document.getElementById('reconcile-alerts');
+    tbody.innerHTML = '<tr><td colspan="9" class="text-center text-muted">Loading...</td></tr>';
+
+    // Query the pre-aggregated reconciliation view for date range
+    const { data, error } = await client
+        .from('v_daily_reconciliation')
+        .select('*')
+        .gte('order_date', dFrom)
+        .lte('order_date', dTo)
+        .order('order_date', { ascending: false });
+
+    if (error) {
+        tbody.innerHTML = `<tr><td colspan="9" class="text-danger text-center">${error.message}</td></tr>`;
+        return;
+    }
+
+    if (!data?.length) {
+        tbody.innerHTML = '<tr><td colspan="9" class="text-center text-muted py-3">No orders in this date range.</td></tr>';
+        ['rec-gross','rec-commission','rec-net','rec-profit'].forEach(id =>
+            document.getElementById(id).innerText = 'Rp 0');
+        return;
+    }
+
+    const isMultiDay     = dFrom !== dTo;
+    const platformColors = {
+        GOFOOD: '#00B14F', GRAB: '#00AED6', SHOPEE: '#EE4D2D', WALKIN: '#6c757d'
+    };
+
+    if (!isMultiDay) {
+        // ── Single day: show per-platform rows with settlement info (original view) ──
+        tbody.innerHTML = data.map(row => {
+            const margin      = row.net_revenue > 0
+                ? Math.round((row.gross_profit / row.net_revenue) * 100) : 0;
+            const marginColor = margin >= 40 ? 'success' : margin >= 20 ? 'warning' : 'danger';
+            const color       = platformColors[row.platform] || '#999';
+            const settlDate   = row.settlement_days === 0
+                ? '<span class="badge bg-success">Today</span>'
+                : `<span class="badge bg-secondary">${formatDate(row.expected_settlement_date)}</span>`;
+
+            return `<tr>
+                <td>
+                    <span class="badge px-2" style="background:${color};">${row.platform}</span>
+                    ${row.cancelled_count > 0 ? `<small class="text-muted ms-1">${row.cancelled_count} cancelled</small>` : ''}
+                </td>
+                <td class="text-end">${row.order_count}</td>
+                <td class="text-end">Rp ${fmt(row.gross_revenue)}</td>
+                <td class="text-end text-danger">
+                    ${row.commission_rate > 0
+                        ? `<span title="${(row.commission_rate*100).toFixed(0)}%">−Rp ${fmt(row.commission_amount)}</span>`
+                        : '<span class="text-muted">—</span>'}
+                </td>
+                <td class="text-end fw-semibold text-success">Rp ${fmt(row.net_revenue)}</td>
+                <td class="text-end text-muted">
+                    ${row.total_cogs > 0
+                        ? `<span title="Based on recipe costs">−Rp ${fmt(row.total_cogs)}</span>`
+                        : '<span class="text-muted small" title="Set unit_cost in Inventory tab">—</span>'}
+                </td>
+                <td class="text-end fw-bold ${row.gross_profit > 0 ? 'text-success' : 'text-danger'}">
+                    Rp ${fmt(row.gross_profit)}
+                </td>
+                <td class="text-center">
+                    ${row.total_cogs > 0
+                        ? `<span class="badge bg-${marginColor}">${margin}%</span>`
+                        : '<span class="text-muted small">—</span>'}
+                </td>
+                <td class="text-center">${settlDate}</td>
+            </tr>`;
+        }).join('');
+    } else {
+        // ── Multi-day: aggregate by platform across all days, show date range rows ──
+        // Group by platform and sum all numeric columns
+        const byPlatform = {};
+        data.forEach(row => {
+            if (!byPlatform[row.platform]) {
+                byPlatform[row.platform] = {
+                    platform:          row.platform,
+                    order_count:       0,
+                    gross_revenue:     0,
+                    commission_amount: 0,
+                    commission_rate:   row.commission_rate,
+                    net_revenue:       0,
+                    total_cogs:        0,
+                    gross_profit:      0,
+                    cancelled_count:   0,
+                };
+            }
+            const p = byPlatform[row.platform];
+            p.order_count       += row.order_count       || 0;
+            p.gross_revenue     += row.gross_revenue     || 0;
+            p.commission_amount += row.commission_amount || 0;
+            p.net_revenue       += row.net_revenue       || 0;
+            p.total_cogs        += row.total_cogs        || 0;
+            p.gross_profit      += row.gross_profit      || 0;
+            p.cancelled_count   += row.cancelled_count   || 0;
+        });
+
+        tbody.innerHTML = Object.values(byPlatform).sort((a,b) => b.gross_revenue - a.gross_revenue).map(row => {
+            const margin      = row.net_revenue > 0
+                ? Math.round((row.gross_profit / row.net_revenue) * 100) : 0;
+            const marginColor = margin >= 40 ? 'success' : margin >= 20 ? 'warning' : 'danger';
+            const color       = platformColors[row.platform] || '#999';
+
+            return `<tr>
+                <td>
+                    <span class="badge px-2" style="background:${color};">${row.platform}</span>
+                    ${row.cancelled_count > 0 ? `<small class="text-muted ms-1">${row.cancelled_count} cancelled</small>` : ''}
+                </td>
+                <td class="text-end">${row.order_count}</td>
+                <td class="text-end">Rp ${fmt(row.gross_revenue)}</td>
+                <td class="text-end text-danger">
+                    ${row.commission_rate > 0
+                        ? `<span title="${(row.commission_rate*100).toFixed(0)}%">−Rp ${fmt(row.commission_amount)}</span>`
+                        : '<span class="text-muted">—</span>'}
+                </td>
+                <td class="text-end fw-semibold text-success">Rp ${fmt(row.net_revenue)}</td>
+                <td class="text-end text-muted">
+                    ${row.total_cogs > 0
+                        ? `−Rp ${fmt(row.total_cogs)}`
+                        : '<span class="text-muted small">—</span>'}
+                </td>
+                <td class="text-end fw-bold ${row.gross_profit > 0 ? 'text-success' : 'text-danger'}">
+                    Rp ${fmt(row.gross_profit)}
+                </td>
+                <td class="text-center">
+                    ${row.total_cogs > 0
+                        ? `<span class="badge bg-${marginColor}">${margin}%</span>`
+                        : '<span class="text-muted small">—</span>'}
+                </td>
+                <td class="text-center"><span class="text-muted small">See daily view</span></td>
+            </tr>`;
+        }).join('');
+    }
+
+    // Totals footer (same for both modes)
+    const totals = data.reduce((acc, row) => {
+        acc.orders     += row.order_count        || 0;
+        acc.gross      += row.gross_revenue      || 0;
+        acc.commission += row.commission_amount  || 0;
+        acc.net        += row.net_revenue        || 0;
+        acc.cogs       += row.total_cogs         || 0;
+        acc.profit     += row.gross_profit       || 0;
+        return acc;
+    }, { orders:0, gross:0, commission:0, net:0, cogs:0, profit:0 });
+
+    tfoot.innerHTML = `<tr>
+        <td>TOTAL ${isMultiDay ? `(${dFrom} → ${dTo})` : ''}</td>
+        <td class="text-end">${totals.orders}</td>
+        <td class="text-end">Rp ${fmt(totals.gross)}</td>
+        <td class="text-end text-danger">−Rp ${fmt(totals.commission)}</td>
+        <td class="text-end text-success">Rp ${fmt(totals.net)}</td>
+        <td class="text-end text-muted">${totals.cogs > 0 ? `−Rp ${fmt(totals.cogs)}` : '—'}</td>
+        <td class="text-end">Rp ${fmt(totals.profit)}</td>
+        <td colspan="2"></td>
+    </tr>`;
+
+    // Update KPI cards
+    document.getElementById('rec-gross').innerText      = `Rp ${fmt(totals.gross)}`;
+    document.getElementById('rec-commission').innerText = `Rp ${fmt(totals.commission)}`;
+    document.getElementById('rec-net').innerText        = `Rp ${fmt(totals.net)}`;
+    document.getElementById('rec-profit').innerText     = `Rp ${fmt(totals.profit)}`;
+
+    // Settlement alerts — only meaningful for single day
+    if (!isMultiDay) {
+        const walkin    = data.find(r => r.platform === 'WALKIN');
+        const platforms = data.filter(r => r.platform !== 'WALKIN' && r.net_revenue > 0);
+        let alertsHtml  = '';
+
+        if (walkin?.net_revenue > 0) {
+            alertsHtml += `
+            <div class="alert alert-success py-2 mb-2">
+                <strong>💵 Walk-in Cash (QRIS):</strong> Rp ${fmt(walkin.net_revenue)} — 
+                already in your account today.
+            </div>`;
+        }
+
+        if (platforms.length > 0) {
+            const grouped = {};
+            platforms.forEach(r => {
+                const key = `T+${r.settlement_days} (${formatDate(r.expected_settlement_date)})`;
+                grouped[key] = (grouped[key] || 0) + r.net_revenue;
+            });
+            Object.entries(grouped).forEach(([key, amt]) => {
+                alertsHtml += `
+                <div class="alert alert-warning py-2 mb-2">
+                    <strong>⏳ Platform Settlement ${key}:</strong> Rp ${fmt(amt)} expected.
+                    Actual amount may differ if platform applies additional fees.
+                </div>`;
+            });
+        }
+        alerts.innerHTML = alertsHtml;
+    } else {
+        alerts.innerHTML = `
+        <div class="alert alert-info py-2 mb-2">
+            <strong>📅 Range: ${dFrom} → ${dTo}</strong> — 
+            Showing aggregated totals across ${data.length} platform-day records.
+            Switch to a single date to see settlement breakdown.
+        </div>`;
+    }
+}
+
+function fmt(n) { return Math.round(n || 0).toLocaleString('id-ID'); }
+function formatDate(d) {
+    if (!d) return '—';
+    return new Date(d).toLocaleDateString('id-ID', { day:'numeric', month:'short' });
+}
+
+async function loadSalesDashboard() {
+    const dateFrom = document.getElementById('sales-date-from').value;
+    const dateTo   = document.getElementById('sales-date-to').value;
+    if (!dateFrom || !dateTo || !client) return;
+
+    // Clamp: if user puts from > to, swap silently
+    const [dFrom, dTo] = dateFrom <= dateTo ? [dateFrom, dateTo] : [dateTo, dateFrom];
+    const isMultiDay   = dFrom !== dTo;
+
+    const { data: orders, error } = await client
+        .from('orders').select('*')
+        .gte('created_at', `${dFrom}T00:00:00`)
+        .lte('created_at', `${dTo}T23:59:59`);
+
+    if (error) { console.error(error); return; }
+
+    const completed  = orders.filter(o => !['CANCELLED'].includes(o.status));
+    const totalRev   = completed.reduce((s, o) => s + (o.total_amount || 0), 0);
+    const avgVal     = completed.length ? totalRev / completed.length : 0;
+    const acceptRate = orders.length ? Math.round((completed.length / orders.length) * 100) : 0;
+
+    document.getElementById('kpi-revenue').innerText    = `Rp ${totalRev.toLocaleString()}`;
+    document.getElementById('kpi-orders').innerText     = completed.length;
+    document.getElementById('kpi-avg').innerText        = `Rp ${Math.round(avgVal).toLocaleString()}`;
+    document.getElementById('kpi-acceptance').innerText = `${acceptRate}%`;
+
+    // Revenue by platform
+    const byPlatform = {};
+    completed.forEach(o => {
+        byPlatform[o.source] = (byPlatform[o.source] || 0) + (o.total_amount || 0);
+    });
+    const platformColors = { GOFOOD:'#00B14F', GRAB:'#00AED6', SHOPEE:'#EE4D2D', WALKIN:'#6c757d' };
+    document.getElementById('sales-by-platform').innerHTML = Object.entries(byPlatform)
+        .sort((a, b) => b[1] - a[1])
+        .map(([src, rev]) => `
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <span class="badge" style="background:${platformColors[src]||'#999'}">${src}</span>
+                <span class="fw-semibold">Rp ${rev.toLocaleString()}</span>
+            </div>
+            <div class="progress mb-2" style="height:6px;">
+                <div class="progress-bar" style="width:${Math.round(rev/totalRev*100)}%;background:${platformColors[src]||'#999'}"></div>
+            </div>`).join('') || '<div class="text-muted text-center">No data</div>';
+
+    // Chart: hourly for single day, daily for multi-day range
+    if (!isMultiDay) {
+        // ── Hourly bar chart (single day) ─────────────────────────────────────
+        const byHour = Array(24).fill(0);
+        completed.forEach(o => {
+            const h = new Date(o.created_at).getHours();
+            byHour[h]++;
+        });
+        const peakHours = [6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22];
+        const maxCount  = Math.max(...byHour.filter((_, i) => peakHours.includes(i)), 1);
+        document.getElementById('hourly-chart').innerHTML = peakHours.map(h => `
+            <div style="flex:1; display:flex; flex-direction:column; align-items:center;">
+                <div class="chart-bar w-100"
+                     style="height:${Math.round((byHour[h]/maxCount)*100)}px;"
+                     title="${h}:00 — ${byHour[h]} orders"></div>
+            </div>`).join('');
+        document.getElementById('hourly-labels').innerHTML = peakHours
+            .map(h => `<div style="flex:1;text-align:center;">${h}</div>`).join('');
+    } else {
+        // ── Daily bar chart (multi-day range) ─────────────────────────────────
+        // Build sorted list of all dates in range
+        const days = [];
+        const cur  = new Date(dFrom);
+        const end  = new Date(dTo);
+        while (cur <= end) {
+            days.push(cur.toISOString().split('T')[0]);
+            cur.setDate(cur.getDate() + 1);
+        }
+        const byDay = {};
+        days.forEach(d => byDay[d] = 0);
+        completed.forEach(o => {
+            const d = o.created_at.split('T')[0];
+            if (byDay[d] !== undefined) byDay[d]++;
+        });
+        const maxCount = Math.max(...Object.values(byDay), 1);
+        const showFull = days.length <= 14; // show full date if ≤14 days, else short
+        document.getElementById('hourly-chart').innerHTML = days.map(d => `
+            <div style="flex:1; display:flex; flex-direction:column; align-items:center;">
+                <div class="chart-bar w-100"
+                     style="height:${Math.round((byDay[d]/maxCount)*100)}px; background:#0d6efd;"
+                     title="${d} — ${byDay[d]} orders"></div>
+            </div>`).join('');
+        document.getElementById('hourly-labels').innerHTML = days.map(d => {
+            const label = showFull
+                ? new Date(d).toLocaleDateString('id-ID', { day:'numeric', month:'short' })
+                : new Date(d).getDate();
+            return `<div style="flex:1;text-align:center;font-size:10px;">${label}</div>`;
+        }).join('');
+    }
+
+    // Top items
+    const itemCount = {};
+    completed.forEach(o => {
+        let items = [];
+        try { items = typeof o.items === 'string' ? JSON.parse(o.items) : (o.items || []); } catch {}
+        items.forEach(i => { itemCount[i.name] = (itemCount[i.name] || 0) + (i.quantity || 1); });
+    });
+    const top5 = Object.entries(itemCount).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    document.getElementById('sales-top-items').innerHTML = top5.map(([name, qty], idx) => `
+        <div class="d-flex justify-content-between align-items-center py-1 border-bottom">
+            <span><span class="text-muted me-1">#${idx+1}</span>${name}</span>
+            <span class="badge bg-primary">${qty}x</span>
+        </div>`).join('') || '<div class="text-muted text-center py-2">No data</div>';
+}
+
+// ─── USER MANAGEMENT ──────────────────────────────────────────────────────────
+async function loadUsers() {
+    if (!requireRole('OWNER')) return;
+    const { data, error } = await client.from('pos_users').select('*').order('name');
+    const tbody = document.getElementById('users-table-body');
+    if (error) {
+        tbody.innerHTML = `<tr><td colspan="5" class="text-danger">${error.message}</td></tr>`;
+        return;
+    }
+    const roleColors = {
+        OWNER:'#6f42c1', MANAGER:'#0d6efd', SUPERVISOR:'#0dcaf0',
+        CASHIER:'#198754', KITCHEN:'#fd7e14'
+    };
+    tbody.innerHTML = data.map(u => `
+        <tr class="${!u.is_active ? 'opacity-50' : ''}">
+            <td class="fw-semibold">${u.name}</td>
+            <td>
+                <span class="badge" style="background:${roleColors[u.role]||'#999'}">
+                    ${u.role}
+                </span>
+            </td>
+            <td>
+                <span class="badge ${u.is_active ? 'bg-success' : 'bg-secondary'}">
+                    ${u.is_active ? 'Active' : 'Inactive'}
+                </span>
+            </td>
+            <td class="text-muted small">
+                ${new Date(u.created_at).toLocaleDateString('id-ID')}
+            </td>
+            <td>
+                <div class="d-flex gap-1">
+                    <button class="btn btn-sm btn-outline-primary py-0 px-2"
+                            onclick="openUserForm('${u.id}','${u.name}','${u.role}','${u.is_active}')">
+                        ✏️ Edit
+                    </button>
+                    ${u.id !== currentUser?.id
+                        ? `<button class="btn btn-sm btn-outline-${u.is_active?'danger':'success'} py-0 px-2"
+                                   onclick="toggleUser('${u.id}','${!u.is_active}')">
+                               ${u.is_active ? '🚫 Deactivate' : '✅ Activate'}
+                           </button>`
+                        : `<span class="small text-muted">(you)</span>`}
+                </div>
+            </td>
+        </tr>`).join('');
+}
+
+function openUserForm(id, name, role, isActive) {
+    const card  = document.getElementById('user-form-card');
+    const title = document.getElementById('user-form-title');
+    card.classList.remove('d-none');
+
+    if (id) {
+        // Edit mode
+        title.innerText = `Edit: ${name}`;
+        document.getElementById('uf-id').value     = id;
+        document.getElementById('uf-name').value   = name;
+        document.getElementById('uf-role').value   = role;
+        document.getElementById('uf-active').value = isActive.toString();
+        document.getElementById('uf-pin').value    = '';
+        document.getElementById('pin-edit-hint').style.display = '';
+    } else {
+        // Add mode
+        title.innerText = 'Add New Staff';
+        document.getElementById('uf-id').value     = '';
+        document.getElementById('uf-name').value   = '';
+        document.getElementById('uf-role').value   = 'CASHIER';
+        document.getElementById('uf-active').value = 'true';
+        document.getElementById('uf-pin').value    = '';
+        document.getElementById('pin-edit-hint').style.display = 'none';
+    }
+    document.getElementById('uf-error').classList.add('d-none');
+    card.scrollIntoView({ behavior:'smooth', block:'start' });
+}
+
+function closeUserForm() {
+    document.getElementById('user-form-card').classList.add('d-none');
+}
+
+async function saveUser() {
+    if (!requireRole('OWNER')) return;
+    const id     = document.getElementById('uf-id').value;
+    const name   = document.getElementById('uf-name').value.trim();
+    const role   = document.getElementById('uf-role').value;
+    const active = document.getElementById('uf-active').value === 'true';
+    const pin    = document.getElementById('uf-pin').value;
+    const errEl  = document.getElementById('uf-error');
+
+    if (!name) { showUFError('Name is required.'); return; }
+
+    // Cannot demote yourself (prevents lockout)
+    if (id && id === currentUser?.id && role !== currentUser.role) {
+        showUFError('You cannot change your own role. Ask another OWNER to do this.'); return;
+    }
+
+    let updates = { name, role, is_active: active };
+
+    if (!id) {
+        // New user — PIN required
+        if (!/^\d{6}$/.test(pin)) { showUFError('PIN must be exactly 6 digits.'); return; }
+        const newId   = crypto.randomUUID();
+        const pinHash = await hashPIN(pin, newId);
+        const { error } = await client.from('pos_users').insert([{
+            id: newId, name, role, pin_hash: pinHash, is_active: active
+        }]);
+        if (error) { showUFError('Error: ' + error.message); return; }
+    } else {
+        // Edit — PIN optional (blank = keep current)
+        if (pin) {
+            if (!/^\d{6}$/.test(pin)) { showUFError('PIN must be exactly 6 digits.'); return; }
+            updates.pin_hash = await hashPIN(pin, id);
+        }
+        const { error } = await client.from('pos_users').update(updates).eq('id', id);
+        if (error) { showUFError('Error: ' + error.message); return; }
+    }
+
+    closeUserForm();
+    loadUsers();
+}
+
+async function toggleUser(id, activate) {
+    if (!requireRole('OWNER')) return;
+    if (id === currentUser?.id) { alert('You cannot deactivate your own account.'); return; }
+    const { error } = await client.from('pos_users')
+        .update({ is_active: activate }).eq('id', id);
+    if (error) { alert('Error: ' + error.message); return; }
+    loadUsers();
+}
+
+function showUFError(msg) {
+    const el = document.getElementById('uf-error');
+    el.innerText = msg;
+    el.classList.remove('d-none');
+}
+
+// ─── SETTINGS ─────────────────────────────────────────────────────────────────
+// ─── MANUAL ORDER BACKFILL ───────────────────────────────────────────────────
+async function saveBackfillOrder() {
+    if (!currentUser || !['OWNER','MANAGER'].includes(currentUser.role)) { alert('Access denied.'); return; }
+    const date      = document.getElementById('backfill-date').value;
+    const platform  = document.getElementById('backfill-platform').value;
+    const orderId   = document.getElementById('backfill-order-id').value.trim();
+    const amount    = parseFloat(document.getElementById('backfill-amount').value) || 0;
+    const customer  = document.getElementById('backfill-customer').value.trim();
+    const itemsRaw  = document.getElementById('backfill-items').value.trim();
+    const feedback  = document.getElementById('backfill-feedback');
+
+    feedback.textContent = '';
+    feedback.className   = 'small';
+
+    if (!date)    { feedback.textContent = '⚠ Select a date.';            feedback.className='small text-danger'; return; }
+    if (!orderId) { feedback.textContent = '⚠ Enter a Platform Order ID.'; feedback.className='small text-danger'; return; }
+    if (!amount)  { feedback.textContent = '⚠ Enter the order amount.';    feedback.className='small text-danger'; return; }
+
+    // Parse items: "2x Es Teh Manis" or "1 x Nasi Goreng"
+    const items = itemsRaw.split('\n').filter(l => l.trim()).map(line => {
+        const m = line.trim().match(/^(\d+)\s*[xX×]\s*(.+)$/);
+        return m ? { quantity: parseInt(m[1]), name: m[2].trim(), price: 0 } : null;
+    }).filter(Boolean);
+
+    // Check duplicate
+    const dbId = `${platform}-${orderId}`;
+    const { data: existing } = await client.from('orders')
+        .select('id').eq('id', dbId).single();
+    if (existing) {
+        feedback.textContent = '⚠ This order ID already exists in the database.';
+        feedback.className = 'small text-warning'; return;
+    }
+
+    const { error } = await client.from('orders').insert([{
+        id:               dbId,
+        platform_order_id: orderId,
+        source:           platform,
+        status:           'DONE',
+        items:            items,
+        total_amount:     amount,
+        customer_name:    customer || null,
+        notes:            'Manual backfill — entered via Settings',
+        accepted_at:      new Date(`${date}T12:00:00`).toISOString(),
+        created_at:       new Date(`${date}T12:00:00`).toISOString(),
+        cogs_amount:      0
+    }]);
+
+    if (error) {
+        feedback.textContent = 'Error: ' + error.message;
+        feedback.className = 'small text-danger'; return;
+    }
+
+    feedback.textContent = `✅ Order ${orderId} imported successfully.`;
+    feedback.className = 'small text-success';
+
+    // Clear fields (keep date + platform for bulk entry)
+    ['backfill-order-id','backfill-amount','backfill-customer','backfill-items']
+        .forEach(id => document.getElementById(id).value = '');
+
+    // Show recent backfills for this date
+    const { data: recent } = await client.from('orders')
+        .select('id,platform_order_id,source,total_amount,created_at')
+        .eq('notes', 'Manual backfill — entered via Settings')
+        .gte('created_at', `${date}T00:00:00`)
+        .lte('created_at', `${date}T23:59:59`)
+        .order('created_at', { ascending: false })
+        .limit(10);
+
+    const recentEl = document.getElementById('backfill-recent');
+    if (recent?.length) {
+        recentEl.innerHTML = `<div class="small fw-semibold mb-1">Backfilled on ${date}:</div>` +
+            recent.map(r => `
+            <div class="d-flex justify-content-between small py-1 border-bottom">
+                <span><span class="badge bg-secondary me-1">${r.source}</span>${r.platform_order_id}</span>
+                <span class="text-success">Rp ${(r.total_amount||0).toLocaleString('id-ID')}</span>
+            </div>`).join('');
+    }
+}
+
+async function loadSettings() {
+    if (!requireRole('OWNER')) return;
+
+    const keys = ['notification_email','notification_email_enabled',
+                  'auto_logout_hours','max_login_attempts','business_name'];
+
+    const { data } = await client.from('system_config')
+        .select('key,value').in('key', keys);
+
+    if (!data) return;
+
+    const cfg = Object.fromEntries(data.map(r => [r.key, r.value]));
+    document.getElementById('cfg-email').value         = cfg.notification_email        || '';
+    document.getElementById('cfg-email-enabled').value = cfg.notification_email_enabled || 'true';
+    document.getElementById('cfg-biz-name').value      = cfg.business_name             || '';
+    document.getElementById('cfg-logout-hours').value  = cfg.auto_logout_hours         || '8';
+    document.getElementById('cfg-max-attempts').value  = cfg.max_login_attempts        || '5';
+}
+
+async function saveSettings() {
+    if (!requireRole('OWNER')) return;
+    const fb = document.getElementById('settings-feedback');
+
+    const updates = [
+        { key:'notification_email',         value: document.getElementById('cfg-email').value.trim() },
+        { key:'notification_email_enabled',  value: document.getElementById('cfg-email-enabled').value },
+        { key:'business_name',               value: document.getElementById('cfg-biz-name').value.trim() },
+        { key:'auto_logout_hours',           value: document.getElementById('cfg-logout-hours').value },
+        { key:'max_login_attempts',          value: document.getElementById('cfg-max-attempts').value }
+    ];
+
+    const email = updates.find(u => u.key === 'notification_email')?.value;
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        fb.className = 'alert alert-danger mt-3 small';
+        fb.innerText = 'Invalid email address format.';
+        fb.classList.remove('d-none');
+        return;
+    }
+
+    // Upsert each config key
+    const errors = [];
+    for (const row of updates) {
+        const { error } = await client.from('system_config')
+            .upsert({ key: row.key, value: row.value, updated_at: new Date().toISOString() });
+        if (error) errors.push(error.message);
+    }
+
+    fb.classList.remove('d-none');
+    if (errors.length) {
+        fb.className = 'alert alert-danger mt-3 small';
+        fb.innerText = 'Errors: ' + errors.join('; ');
+    } else {
+        fb.className = 'alert alert-success mt-3 small';
+        fb.innerText = '✅ Settings saved successfully.';
+        // Update in-memory maxAttempts
+        maxAttempts = parseInt(document.getElementById('cfg-max-attempts').value) || 5;
+        setTimeout(() => fb.classList.add('d-none'), 3000);
+    }
+}
+</script>
+</body>
+</html>
